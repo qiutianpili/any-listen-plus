@@ -563,7 +563,7 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
             {panel && <div className="absolute inset-0" onPointerDown={(e) => { e.stopPropagation(); setPanel(false); }} style={{ background: 'rgba(0,0,0,.25)' }} />}
             {panel && (
                 <div className={`fal-sheet fal-glass absolute flex flex-col overflow-hidden ${phone ? 'bottom-0 left-0 right-0 max-h-[78%] rounded-t-[26px]' : 'bottom-4 right-4 top-4 w-[400px] rounded-[26px]'}`}
-                    style={{ backgroundColor: isDaylight ? 'rgba(255,255,255,0.75)' : colorWithAlpha(theme.backgroundColor, 0.86), paddingBottom: phone ? 'env(safe-area-inset-bottom)' : undefined }}
+                    style={{ backgroundColor: isDaylight ? 'rgba(255,255,255,0.25)' : colorWithAlpha(theme.backgroundColor, 0.86), paddingBottom: phone ? 'env(safe-area-inset-bottom)' : undefined }}
                     onPointerDown={stop} onWheel={stop}>
                     <div className="flex items-center justify-between px-5 pb-2 pt-4">
                         <div className="text-base font-semibold">Folia 视觉设置</div>

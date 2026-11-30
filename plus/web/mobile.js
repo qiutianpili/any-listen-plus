@@ -899,7 +899,7 @@ Object.defineProperty(Intl,'Segmenter',{value:Seg,writable:true,configurable:tru
    If the bridge or bundle is missing, the original page stays visible. Switching never touches playback. */
 (function(){
   if(/^\/__gw\//.test(location.pathname))return;
-  var FV='13',K='al-detail-style',SRC='/__m/folia/folia-player.js?v='+FV;
+  var FV='14',K='al-detail-style',SRC='/__m/folia/folia-player.js?v='+FV;
   var mqP=window.matchMedia('(max-width: 820px), (pointer: coarse) and (max-width: 1024px)');
   var mod=null,loading=null,pending=null,handle=null,host=null,failed=false,warned=false;
   function style(){var d=mqP.matches?'al':'folia';try{var v=localStorage.getItem(K);return v==='al'||v==='folia'?v:d}catch(e){return d}}
