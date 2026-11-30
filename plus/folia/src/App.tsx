@@ -355,8 +355,8 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
     const onLyricLineSeek = useCallback((sec: number) => api.seek(Math.max(0, sec)), [api]);
 
     // --- settings panel props (Folia's own panels) ---
-    // 2026-11-30 (user): every settings card uses the Folia settings kit's card colour (--st-card: white by day, #232327 at night)
-    const controlCardBg = isDaylight ? '#ffffff' : '#232327';
+    // 2026-11-30 22:00 (user): settings cards are clear acrylic (transparent + backdrop blur, .fal-acrylic); the sheet itself is 75% white by day
+    const controlCardBg = 'transparent';
     const controlCardRing = `0 0 0 1px ${colorWithAlpha(theme.primaryColor, 0.08)}`;
     const rangeInputClass = [
         'w-full h-1.5 rounded-full appearance-none cursor-pointer',
@@ -563,7 +563,7 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
             {panel && <div className="absolute inset-0" onPointerDown={(e) => { e.stopPropagation(); setPanel(false); }} style={{ background: 'rgba(0,0,0,.25)' }} />}
             {panel && (
                 <div className={`fal-sheet fal-glass absolute flex flex-col overflow-hidden ${phone ? 'bottom-0 left-0 right-0 max-h-[78%] rounded-t-[26px]' : 'bottom-4 right-4 top-4 w-[400px] rounded-[26px]'}`}
-                    style={{ backgroundColor: colorWithAlpha(theme.backgroundColor, 0.86), paddingBottom: phone ? 'env(safe-area-inset-bottom)' : undefined }}
+                    style={{ backgroundColor: isDaylight ? 'rgba(255,255,255,0.75)' : colorWithAlpha(theme.backgroundColor, 0.86), paddingBottom: phone ? 'env(safe-area-inset-bottom)' : undefined }}
                     onPointerDown={stop} onWheel={stop}>
                     <div className="flex items-center justify-between px-5 pb-2 pt-4">
                         <div className="text-base font-semibold">Folia 视觉设置</div>
@@ -578,8 +578,8 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
                     </div>
                     <div className="fal-sheet-scroll visualizer-overlay-scrollbar flex-1 space-y-4 overflow-y-auto px-4 pb-5">
                         {tab === 'style' && <>
-                        {randomOn && <div className="rounded-[18px] px-4 py-2 text-xs opacity-75" style={{ backgroundColor: controlCardBg }}>随机样式已开启：每首歌从随机池里换一种。在这里手动选一种样式会关闭随机。</div>}
-                        <div className="space-y-4 rounded-[24px] p-4" style={{ backgroundColor: controlCardBg, boxShadow: controlCardRing }}>
+                        {randomOn && <div className="fal-acrylic rounded-[18px] px-4 py-2 text-xs opacity-75" style={{ backgroundColor: controlCardBg, boxShadow: controlCardRing }}>随机样式已开启：每首歌从随机池里换一种。在这里手动选一种样式会关闭随机。</div>}
+                        <div className="space-y-4 rounded-[24px] fal-acrylic p-4" style={{ backgroundColor: controlCardBg, boxShadow: controlCardRing }}>
                             <div className="flex items-center justify-between">
                                 <div className="text-sm font-medium">{tr('options.visualizerMode', '歌词视觉')}</div>
                                 {entry.resetSettings && <button type="button" className="fal-btn gap-1 px-2 py-1 text-xs opacity-70" onClick={resetMode}><RotateCcw size={12} />{tr('ui.default', '默认')}</button>}
@@ -617,10 +617,10 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
                         })}
                         </>}
                         {tab === 'random' && <>
-                        <div className="space-y-4 rounded-[24px] p-4" style={{ backgroundColor: controlCardBg, boxShadow: controlCardRing }}>
+                        <div className="space-y-4 rounded-[24px] fal-acrylic p-4" style={{ backgroundColor: controlCardBg, boxShadow: controlCardRing }}>
                             <Toggle theme={theme} label="每首歌随机换样式" desc="每首歌从选中的样式里换一种，各样式用自己保存的参数。" value={randomOn} onChange={setRandomEnabled} />
                         </div>
-                        <div className="space-y-3 rounded-[24px] p-4" style={{ backgroundColor: controlCardBg, boxShadow: controlCardRing }}>
+                        <div className="space-y-3 rounded-[24px] fal-acrylic p-4" style={{ backgroundColor: controlCardBg, boxShadow: controlCardRing }}>
                             <div className="flex items-center justify-between gap-2">
                                 <div className="text-sm font-medium">随机池</div>
                                 <div className="flex items-center gap-2">
@@ -658,7 +658,7 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
                         </div>
                         </>}
                         {tab === 'bg' && <>
-                        <div className="space-y-4 rounded-[24px] p-4" style={{ backgroundColor: controlCardBg, boxShadow: controlCardRing }}>
+                        <div className="space-y-4 rounded-[24px] fal-acrylic p-4" style={{ backgroundColor: controlCardBg, boxShadow: controlCardRing }}>
                             <div className="text-sm font-medium">{tr('options.visualizerBackgroundMode', '背景')}</div>
                             <VisualizerPresetGroup label="" value={bgMode} options={bgOptions}
                                 onChange={(m) => vs.handleSetVisualizerBackgroundMode(m)} isDaylight={isDaylight} theme={theme} />
@@ -666,7 +666,7 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
                         {bgEntry.renderSettingsPanel?.({ config: backgroundConfig, actions: backgroundActions, t, isDaylight, theme, controlCardBg, rangeInputClass })}
                         </>}
                         {tab === 'show' && <>
-                        <div className="space-y-4 rounded-[24px] p-4" style={{ backgroundColor: controlCardBg, boxShadow: controlCardRing }}>
+                        <div className="space-y-4 rounded-[24px] fal-acrylic p-4" style={{ backgroundColor: controlCardBg, boxShadow: controlCardRing }}>
                             <div className="text-sm font-medium">显示</div>
                             <Toggle theme={theme} label="日间配色" value={isDaylight} onChange={(v) => themeStore.setDaylightPreference(v)} />
                             <Toggle theme={theme} label="静态模式" desc="停止歌词动画，最省电" value={staticMode} onChange={themeStore.handleToggleStaticMode} />
@@ -677,7 +677,7 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
                                     onChange={(e) => typo.handleSetLyricsFontScale(Number(e.target.value))} />
                             </div>
                         </div>
-                        <div className="space-y-2 rounded-[24px] p-4" style={{ backgroundColor: controlCardBg, boxShadow: controlCardRing }}>
+                        <div className="space-y-2 rounded-[24px] fal-acrylic p-4" style={{ backgroundColor: controlCardBg, boxShadow: controlCardRing }}>
                             <div className="text-sm font-medium">底部字幕</div>
                             <React.Suspense fallback={null}><SubtitleRowsPanel t={t} isDaylight={isDaylight} theme={theme} /></React.Suspense>
                         </div>
