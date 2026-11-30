@@ -28,13 +28,17 @@ import { PlayerBottomBarLayoutContext } from '../folia-src/components/floating-p
 import { playerBottomBarLiveOffset } from '../folia-src/stores/motionSignals';
 import type { AlApi, AlSnapshot } from './api';
 import { PlayModeButton, QueuePanel, QueueIcon } from './Queue';
-import { useRandomVisualizerMode, useRandomPoolStore, setRandomEnabled, pickModeByHand, ALL_MODES } from './random';
+import { useRandomVisualizerMode, useRandomPoolStore, setRandomEnabled, pickModeByHand, ALL_MODES, normalizeRandomVisualizerModes } from './random';
+import { setPhoneProbe, isModeAllowedHere, effectiveVisualizerMode } from './vis729/device';
+import { DEFAULT_VISUALIZER_MODE } from '../folia-src/types/visualizerModes';
+import { useSubtitleLayoutStore } from './vis729/subtitleLayout';
 
 const EMPTY_SPECTRUM = new Uint8Array(0);
+const SubtitleRowsPanel = React.lazy(() => import('./vis729/SubtitleRowsPanel'));
 /** read by main.debug() for tests: lyric line count / active line / clock */
 export const debugState = { lines: 0, idx: -1, t: 0, text: '', renders: 0, stalls: 0, fallback: '' };
 // three.js / pixi modes: loaded as separate chunks on demand, flagged in the picker
-const GPU_MODES = new Set<string>(['diorama', 'sonnet', 'tempera', 'lumiere', 'pendolo']);
+const GPU_MODES = new Set<string>(['diorama', 'sonnet', 'tempera', 'lumiere', 'pendolo', 'hanabi', 'machi', 'nebbia', 'metaphor']);
 
 const findLatestActiveLineIndex = (lines: Line[], time: number) => {
     for (let index = lines.length - 1; index >= 0; index -= 1) {
@@ -53,7 +57,7 @@ const fmt = (sec: number) => {
 
 const sameSnap = (a: AlSnapshot | null, b: AlSnapshot) => !!a && a.id === b.id && a.name === b.name && a.singer === b.singer
     && a.album === b.album && a.pic === b.pic && a.lrc === b.lrc && a.tlrc === b.tlrc && a.rlrc === b.rlrc && a.awlrc === b.awlrc
-    && a.playing === b.playing && Math.abs(a.duration - b.duration) < 0.5 && Math.abs(a.volume - b.volume) < 0.005 && a.muted === b.muted && a.rate === b.rate && a.playMode === b.playMode && a.loved === b.loved;
+    && a.playing === b.playing && Math.abs(a.duration - b.duration) < 0.5 && Math.abs(a.volume - b.volume) < 0.005 && a.muted === b.muted && a.rate === b.rate && a.playMode === b.playMode && a.loved === b.loved && (a.chorus ?? null) === (b.chorus ?? null);
 
 const parseLyrics = (s: AlSnapshot | null): Line[] => {
     if (!s) return NO_LYRIC_LINES;
@@ -85,7 +89,14 @@ const Toggle: React.FC<{ label: string; desc?: string; value: boolean; onChange:
 );
 
 // Progress row owns its own 4 Hz state so the clock never re-renders the whole visualizer tree.
-const ProgressRow: React.FC<{ currentTime: MotionValue<number>; duration: number; api: AlApi }> = ({ currentTime, duration, api }) => {
+// 2026-11-30 (Folia v0.8 progress chorus marker): a tick at the chorus start, only for a chorus the platform gave (mobile.js __alChorus)
+const chorusFrac = (start: number | null | undefined, duration: number): number | null => {
+    if (start == null || !(duration > 0)) return null;
+    const f = start / duration;
+    return Number.isFinite(f) && f > 0.01 && f < 0.99 ? f : null;
+};
+
+const ProgressRow: React.FC<{ currentTime: MotionValue<number>; duration: number; api: AlApi; chorus?: number | null }> = ({ currentTime, duration, api, chorus }) => {
     const [pos, setPos] = useState(() => currentTime.get());
     const last = useRef(0);
     // after a seek, hold the bar at the target until the player reports a time near it (no snap back to the old position)
@@ -98,6 +109,7 @@ const ProgressRow: React.FC<{ currentTime: MotionValue<number>; duration: number
     });
     const [scrub, setScrub] = useState<number | null>(null);
     const shownPos = scrub ?? pos;
+    const cf = chorusFrac(chorus, duration);
     const commit = (e: React.SyntheticEvent) => {
         const v = Number((e.target as HTMLInputElement).value);
         if (!Number.isFinite(v)) return;
@@ -107,10 +119,13 @@ const ProgressRow: React.FC<{ currentTime: MotionValue<number>; duration: number
     return (
         <div className="flex items-center gap-2 text-[11px] tabular-nums opacity-80">
             <span className="w-10 text-right">{fmt(shownPos)}</span>
-            <input type="range" className="fal-range flex-1" min={0} max={Math.max(1, duration)} step={0.1} value={Math.min(shownPos, duration || 0)} aria-label="播放进度"
+            <div className="relative flex-1">
+            <input type="range" className="fal-range w-full" min={0} max={Math.max(1, duration)} step={0.1} value={Math.min(shownPos, duration || 0)} aria-label="播放进度"
                 style={{ ['--p' as string]: `${duration ? Math.min(100, (shownPos / duration) * 100) : 0}%` }}
                 onChange={(e) => setScrub(Number(e.target.value))}
                 onPointerUp={commit} onKeyUp={commit} onTouchEnd={commit} />
+            {cf !== null && <div className="fal-chorus" style={{ left: `calc(6px + (100% - 12px) * ${cf.toFixed(4)})` }} data-chorus-marker="" />}
+            </div>
             <span className="w-10">{fmt(duration)}</span>
         </div>
     );
@@ -120,6 +135,7 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
     const { t } = useTranslation();
     debugState.renders++;
     const phone = api.isPhone();
+    setPhoneProbe(() => api.isPhone());
     const [snap, setSnap] = useState<AlSnapshot | null>(() => { try { return api.snapshot(); } catch { return null; } });
     const snapRef = useRef(snap); snapRef.current = snap;
 
@@ -179,7 +195,9 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
     }, [api, currentTime]);
 
     // --- Folia stores (persisted under folia:* keys) ---
-    const visualizerMode = useVisualizerSettingsStore(s => s.visualizerMode);
+    const savedVisualizerMode = useVisualizerSettingsStore(s => s.visualizerMode) as VisualizerMode;
+    // 町景 / 雾笺 are desktop only: on a phone a saved choice of either shows the default style (the saved value is kept)
+    const visualizerMode = effectiveVisualizerMode(savedVisualizerMode, DEFAULT_VISUALIZER_MODE);
     const visualizerOpacity = useVisualizerSettingsStore(s => s.visualizerOpacity);
     const vs = useVisualizerSettingsStore();
     const backgroundConfig = useVisualizerBackgroundConfig();
@@ -193,6 +211,7 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
     const staticMode = useThemeSettingsStore(s => s.staticMode);
     const themeStore = useThemeSettingsStore();
     const typo = useTypographySettingsStore();
+    const subtitleOverlayLayout = useSubtitleLayoutStore(s => s.layout);
 
     // --- theme from cover (same as Folia's OBS source) ---
     const coverUrl = snap?.pic || null;
@@ -224,15 +243,51 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
     }), [theme, typo.lyricsFontStyle, typo.lyricsFontWeight, typo.lyricsCustomFont?.family, typo.lyricsFontFallbackFamilies, typo.subtitleFontInheritsLyrics,
         typo.subtitleFontStyle, typo.subtitleFontWeight, typo.subtitleFontFamily, typo.subtitleFontFallbackFamilies, visualizerMode]);
 
-    // no audio analyser in AL (audio may be cross-origin); spectrum-driven visuals take Folia's low-energy branch
+    // audio-reactive signals (2026-10-25): AL's WebAudio analyser via mobile.js api.analyser(), same band maths as
+    // Folia's usePlaybackVisualizerBridge; idle "breath" while paused or when no analyser is available
     const audioPower = useMotionValue(0);
     const bass = useMotionValue(0); const lowMid = useMotionValue(0); const mid = useMotionValue(0);
     const vocal = useMotionValue(0); const treble = useMotionValue(0); const spectrum = useMotionValue(EMPTY_SPECTRUM);
     const audioBands = useMemo(() => ({ bass, lowMid, mid, vocal, treble, spectrum }), [bass, lowMid, mid, vocal, treble, spectrum]);
+    useEffect(() => {
+        let raf = 0; let running = true; let an: AnalyserNode | null = null; let lastTry = 0;
+        const proc = (v: number, b: number) => Math.pow(v / 255, b) * 255;
+        const tick = (now: number) => {
+            if (!running) return;
+            const playing = !!snapRef.current?.playing;
+            if (playing && !an && now - lastTry > 2000) { lastTry = now; try { an = api.analyser?.() ?? null; } catch { an = null; } }
+            if (playing && an && an.context.state === 'running') {
+                const d = new Uint8Array(an.frequencyBinCount); an.getByteFrequencyData(d);
+                spectrum.set(d);
+                const hz = an.context.sampleRate / an.fftSize;
+                const e = (lo: number, hi: number) => { const s0 = Math.floor(lo / hz), s1 = Math.min(d.length - 1, Math.floor(hi / hz)); let t = 0; for (let i = s0; i <= s1; i++) t += d[i]; return s1 >= s0 ? t / (s1 - s0 + 1) : 0; };
+                const B = e(20, 150), LM = e(150, 400), M = e(400, 1200), V = e(1000, 3500), T = e(3500, 12000);
+                audioPower.set(proc((B + LM) / 2, 3)); bass.set(proc(B, 1.8)); lowMid.set(proc(LM, 2)); mid.set(proc(M, 2)); vocal.set(proc(V, 1.5)); treble.set(proc(T, 2));
+            } else {
+                if (!playing) an = an && an.context.state !== 'closed' ? an : null;
+                const br = (Math.sin(Date.now() / 2000) + 1) * 20;
+                audioPower.set(br); bass.set(br); lowMid.set(br); mid.set(br); vocal.set(br); treble.set(br);
+                if (spectrum.get().length) spectrum.set(EMPTY_SPECTRUM);
+            }
+            raf = requestAnimationFrame(tick);
+        };
+        const start = () => { if (!raf) raf = requestAnimationFrame(tick); };
+        const stop = () => { if (raf) { cancelAnimationFrame(raf); raf = 0; } };
+        const vis = () => { if (document.hidden) stop(); else start(); };
+        document.addEventListener('visibilitychange', vis);
+        start();
+        return () => { running = false; stop(); document.removeEventListener('visibilitychange', vis); };
+    }, [api, audioPower, bass, lowMid, mid, vocal, treble, spectrum]);
 
     // --- chrome visibility ---
     const [chrome, setChrome] = useState(true);
     const [panel, setPanel] = useState(false);
+    const [chorusOn, setChorusOn] = useState(() => { try { return localStorage.getItem('al-chorus-mark') !== '0'; } catch { return true; } });
+    const setChorus = useCallback((v: boolean) => {
+        setChorusOn(v);
+        const w = window as unknown as { __alChorus?: { set(v: boolean): void } };
+        if (w.__alChorus) w.__alChorus.set(v); else { try { localStorage.setItem('al-chorus-mark', v ? '1' : '0'); } catch { /* private mode */ } }
+    }, []);
     const [tab, setTab] = useState<'style' | 'random' | 'bg' | 'show'>('style');
     const [queueOpen, setQueueOpen] = useState(false);
     const [toast, setToast] = useState<string | null>(null);
@@ -324,7 +379,8 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
     };
     useRandomVisualizerMode(snap?.id ?? null);
     const randomOn = useVisualizerSettingsStore(s => s.randomVisualizerModePerSong);
-    const pool = useRandomPoolStore();
+    const poolStore = useRandomPoolStore();
+    const pool = { modes: normalizeRandomVisualizerModes(poolStore.modes), setModes: poolStore.setModes };
     const [poolTip, setPoolTip] = useState('');
     const entry = getVisualizerRegistryEntry(visualizerMode);
     const bgMode = backgroundConfig.mode ?? DEFAULT_VISUALIZER_BACKGROUND_MODE;
@@ -338,10 +394,10 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
     }); };
     const tr = (key: string, fb: string) => { const v = t(key); return !v || v === key ? fb : v; };
 
-    const modeOptions = useMemo(() => VISUALIZER_REGISTRY.map(e => ({
+    const modeOptions = useMemo(() => VISUALIZER_REGISTRY.filter(e => isModeAllowedHere(e.mode)).map(e => ({
         value: e.mode,
         label: getVisualizerModeLabel(e.mode, t) + (GPU_MODES.has(e.mode) ? ' ·GPU' : ''),
-    })), [t]);
+    })), [t, phone]);
     const bgOptions = useMemo(() => VISUALIZER_BACKGROUND_REGISTRY.map(e => ({ value: e.mode, label: getVisualizerBackgroundModeLabel(e.mode, t) })), [t]);
 
     const stop = (e: React.SyntheticEvent) => e.stopPropagation();
@@ -393,7 +449,7 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
                     audioPower={audioPower}
                     audioBands={audioBands}
                     songTitle={snap?.name || null}
-                    songArtist={snap?.singer || null}
+                    songArtist={snap?.singer || (snap?.name ? '未知歌手' : null)}
                     songAlbum={snap?.album || null}
                     coverUrl={coverUrl}
                     showText={true}
@@ -412,6 +468,7 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
                     hideTranslationSubtitle={typo.hidePlayerTranslationSubtitle}
                     showSubtitleTranslation={typo.showSubtitleTranslation}
                     subtitleContentMode={typo.subtitleContentMode}
+                    {...({ subtitleOverlayLayout } as any)}
                     isPlayerChromeHidden={!chromeVisible}
                     onMonetTuningChange={vs.handleSetMonetTuning}
                     onLyricLineSeek={['monet', 'pendolo'].includes(visualizerMode) ? onLyricLineSeek : undefined}
@@ -445,7 +502,7 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
                         {coverUrl && coverOk && <img src={coverUrl} alt="" className="h-10 w-10 shrink-0 rounded-lg object-cover" draggable={false} onError={() => setCoverOk(false)} />}
                         <div className="min-w-0 flex-1">
                             <div className="truncate text-sm font-semibold">{snap?.name || '未在播放'}</div>
-                            <div className="truncate text-xs opacity-60">{[snap?.singer, snap?.album].filter(Boolean).join(' · ')}</div>
+                            <div className="truncate text-xs opacity-60">{[snap?.singer || (snap?.name ? '未知歌手' : ''), snap?.album].filter(Boolean).join(' · ')}</div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
                             {snap?.loved != null && (
@@ -474,7 +531,7 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
                             )}
                         </div>
                     </div>
-                    <ProgressRow currentTime={currentTime} duration={duration} api={api} />
+                    <ProgressRow currentTime={currentTime} duration={duration} api={api} chorus={chorusOn ? snap?.chorus : null} />
                 </div>
             </div>
 
@@ -609,18 +666,22 @@ export const FoliaAlApp: React.FC<{ api: AlApi }> = ({ api }) => {
                         {tab === 'show' && <>
                         <div className="space-y-4 rounded-[24px] border border-white/10 p-4" style={{ backgroundColor: controlCardBg }}>
                             <div className="text-sm font-medium">显示</div>
-                            <Toggle theme={theme} label="显示翻译 / 罗马音字幕" value={typo.showSubtitleTranslation} onChange={typo.handleToggleShowSubtitleTranslation} />
                             <Toggle theme={theme} label="日间配色" value={isDaylight} onChange={(v) => themeStore.setDaylightPreference(v)} />
                             <Toggle theme={theme} label="静态模式" desc="停止歌词动画，最省电" value={staticMode} onChange={themeStore.handleToggleStaticMode} />
+                            <Toggle theme={theme} label="进度条副歌标记" desc="歌词来源给出副歌位置时，在进度条上标出副歌起点（网易云、酷狗）" value={chorusOn} onChange={setChorus} />
                             <div className="space-y-1">
                                 <div className="flex justify-between text-sm"><span>歌词字号</span><span className="opacity-60">{Math.round((typo.lyricsFontScale || 1) * 100)}%</span></div>
                                 <input type="range" className={rangeInputClass} min={0.6} max={1.6} step={0.05} value={typo.lyricsFontScale || 1}
                                     onChange={(e) => typo.handleSetLyricsFontScale(Number(e.target.value))} />
                             </div>
                         </div>
+                        <div className="space-y-2 rounded-[24px] border border-white/10 p-4" style={{ backgroundColor: controlCardBg }}>
+                            <div className="text-sm font-medium">底部字幕</div>
+                            <React.Suspense fallback={null}><SubtitleRowsPanel t={t} isDaylight={isDaylight} theme={theme} /></React.Suspense>
+                        </div>
                         </>}
                         <div className="px-1 text-[11px] leading-relaxed opacity-45">
-                            歌词视觉来自 Folia Major v0.7.19 + 上游 v0.7.21 随机歌词样式、字体栈修复（chthollyphile，AGPL-3.0）。设置只保存在本浏览器。点右上角「原版」可切回 Any Listen 原版详情页。
+                            歌词视觉来自 Folia Major v0.7.19 + 上游 v0.7.21 随机歌词样式、字体栈修复 + v0.7.29 花火 / 町景 / 雾笺 / 隐喻（chthollyphile，AGPL-3.0；雾笺笔顺数据来自 AnimCJK，Arphic Public License，见 /__m/folia/licenses/nebbia-strokes/）。町景、雾笺仅在电脑上提供。设置只保存在本浏览器。点右上角「原版」可切回 Any Listen 原版详情页。
                         </div>
                     </div>
                 </div>

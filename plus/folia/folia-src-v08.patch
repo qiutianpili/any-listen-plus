@@ -1,0 +1,13 @@
+# 2026-11-30 Folia v0.8 port (upstream 93516ac8e): Monet reset tooltip used the missing key common.reset (shown raw) -> ui.reset
+--- a/components/visualizer/monet/VisualizerMonet.tsx
++++ b/components/visualizer/monet/VisualizerMonet.tsx
+-                                            title={t('common.reset')}
++                                            title={t('ui.reset')}
+--- a/i18n/locales/zh-CN.ts
++++ b/i18n/locales/zh-CN.ts
+   "ui": {
++    "reset": "重置",
+--- a/i18n/locales/en.ts
++++ b/i18n/locales/en.ts
+   "ui": {
++    "reset": "Reset",

@@ -1,3 +1,18 @@
+/* 2026-10-21 Intl.Segmenter polyfill for older browsers (Firefox < 125): Folia's lyric chunks call `new Intl.Segmenter` at module load and throw without it */
+(function(){try{if(typeof Intl==='undefined'||typeof Intl.Segmenter==='function')return;
+var CJK=/[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF\u3000-\u303F\u3040-\u30FF]/,WORD=/[\p{L}\p{N}_'\u2019]/u,MARK=/[\p{M}\u200D\uFE0F\u20E3]|[\u{1F3FB}-\u{1F3FF}]/u;
+function graph(s){var a=Array.from(s),o=[];for(var i=0;i<a.length;i++){var c=a[i];if(o.length&&(MARK.test(c)||(i>0&&a[i-1]==='\u200D')))o[o.length-1]+=c;else o.push(c)}return o}
+function words(s){var g=graph(s),o=[],cur='',kind=0;function push(){if(cur)o.push({t:cur,w:kind===1});cur='';kind=0}
+for(var i=0;i<g.length;i++){var c=g[i];if(CJK.test(c)){push();o.push({t:c,w:WORD.test(c)});continue}var k=WORD.test(c)?1:2;if(k===1&&kind===1){cur+=c;continue}if(k===2&&kind===2&&/^\s$/.test(c)&&/\s$/.test(cur)){cur+=c;continue}push();cur=c;kind=k;if(k===2){push()}}push();return o}
+function Seg(loc,opt){this._g=(opt&&opt.granularity)||'grapheme'}
+Seg.prototype.resolvedOptions=function(){return{locale:'und',granularity:this._g}};
+Seg.prototype.segment=function(input){input=String(input);var g=this._g,list=[],idx=0;
+if(g==='word'){words(input).forEach(function(x){list.push({segment:x.t,index:idx,input:input,isWordLike:x.w});idx+=x.t.length})}
+else if(g==='sentence'){input.split(/(?<=[.!?\u3002\uff01\uff1f]\s*)/).forEach(function(t){if(t){list.push({segment:t,index:idx,input:input});idx+=t.length}})}
+else{graph(input).forEach(function(t){list.push({segment:t,index:idx,input:input});idx+=t.length})}
+var r={};r[Symbol.iterator]=function(){return list[Symbol.iterator]()};r.containing=function(i){i=i===undefined?0:+i;for(var k=0;k<list.length;k++){var x=list[k];if(i>=x.index&&i<x.index+x.segment.length)return x}};return r};
+Seg.supportedLocalesOf=function(l){return[].concat(l||[])};
+Object.defineProperty(Intl,'Segmenter',{value:Seg,writable:true,configurable:true})}catch(e){}})();
 /* WebView compat (2026-10-18): Android WebView lacks navigator.mediaSession / MediaMetadata / setSinkId → AL player init threw. In the Android app, QQ stream URLs 403 from the phone's network → fetch them through the server (/__m/qqa/). */
 (function(){
   try{
@@ -23,6 +38,8 @@
   if(window.self!==window.top)return;var pn=location.pathname;if(pn!=='/'&&pn!=='/index.html')return;
   var d=document.createElement('div');d.id='m-splash';d.setAttribute('aria-hidden','true');
   d.innerHTML='<div class="m-sp-in"><div class="m-sp-logo"><img src="/__m/256x256.png" alt="" decoding="async"></div><div class="m-sp-eq"><i></i><i></i><i></i><i></i><i></i></div><div class="m-sp-t">Any Listen</div><div class="m-sp-tip">如长时间未响应，请<a href="" class="m-sp-rl">再次刷新此页面</a></div></div>';
+  /* hello intro removed 2026-10-24 (user: faster start) */
+  var helloUntil=0;
   document.documentElement.appendChild(d);document.documentElement.classList.add('m-booting');
   /* refresh link (2026-10-19): rapid repeated taps count once — first tap reloads, further taps are ignored until the reload has had 8s */
   var rl=d.querySelector('.m-sp-rl'),rlT=0,rlTx=rl.textContent;
@@ -30,7 +47,23 @@
     setTimeout(function(){rl.textContent=rlTx;rl.classList.remove('busy')},8000);location.reload()});
   var t0=Date.now(),iv=0;
   function done(){if(!iv)return;clearInterval(iv);iv=0;document.documentElement.classList.remove('m-booting');d.classList.add('out');setTimeout(function(){d.remove()},500)}
-  iv=setInterval(function(){var pw=document.querySelector('#root input[type=password]');if(document.getElementById('app-main')||(pw&&pw.offsetParent!==null&&Date.now()-t0>2500)||Date.now()-t0>60000)done();if(Date.now()-t0>4000)d.classList.add('slow')},80);
+  iv=setInterval(function(){if(Date.now()<helloUntil)return;var pw=document.querySelector('#root input[type=password]');if(document.getElementById('app-main')||(pw&&pw.offsetParent!==null&&Date.now()-t0>2500)||Date.now()-t0>60000)done();if(Date.now()-t0>4000)d.classList.add('slow')},80);
+})();
+/* Any Listen loader (2026-10-20, user): every loading spot shows the brand logo breathing + the eq bars (same look as the boot splash).
+   window.__alLoader() → markup; AL's loading texts (加载中...⏳, 评论加载中..., Loading...) get it prepended (⏳ dropped). */
+(function(){
+  if(window.self!==window.top)return;
+  var H='<span class="m-ld" aria-hidden="true"><span class="m-ld-logo"><img src="/__m/256x256.png" alt=""></span><span class="m-ld-eq"><i></i><i></i><i></i><i></i><i></i></span></span>';
+  window.__alLoader=function(){return H};
+  var XP="//*[not(*)][not(self::script or self::style or self::textarea or self::option or self::title)][starts-with(normalize-space(.),'加载中') or contains(.,'评论加载中') or starts-with(normalize-space(.),'Loading...') or contains(.,'comments are loading')]";
+  var last=0,tq=0;
+  function scan(){tq=0;last=Date.now();var app=document.getElementById('app-main');if(!app)return;
+    var r;try{r=document.evaluate(XP,app,null,XPathResult.ORDERED_NODE_SNAPSHOT_TYPE,null)}catch(e){return}
+    for(var i=0;i<r.snapshotLength;i++){var el=r.snapshotItem(i);if(el.closest('.m-ld,input,[contenteditable]'))continue;
+      var tn=el.firstChild;if(tn&&tn.nodeType===3&&tn.nodeValue.indexOf('⏳')>=0)tn.nodeValue=tn.nodeValue.replace(/\s*⏳/g,'');
+      el.classList.add('m-ldh');el.insertAdjacentHTML('afterbegin',H)}}
+  function q(){if(tq)return;var w=Math.max(0,250-(Date.now()-last));tq=setTimeout(scan,w)}
+  (function reg(){if(window.__alObs){window.__alObs(q);q()}else setTimeout(reg,50)})();
 })();
 /* lighter sound effects for phones: bigger audio buffers + shorter reverb tail (2026-10-09) */
 (function(){
@@ -38,6 +71,14 @@
   function A(o){o=Object.assign({},o||{});if(!o.latencyHint)o.latencyHint='playback';return new C(o)}
   var last=null,routed=false;var D=C;C=function(o){last=new D(o);return last};
   var ms=D.prototype.createMediaElementSource;if(ms)D.prototype.createMediaElementSource=function(){routed=true;last=this;return ms.apply(this,arguments)};
+  /* play stall fix (2026-10-22): AL suspends its AudioContext after 60s paused and only resumes it on the element's 'playing' event —
+     but an element routed into a suspended graph never advances (no 'playing' on Android WebView), so a song picked after a pause sat
+     at canplay for 10-30s. Resume the graph whenever playback is requested: play() or a new src. */
+  function wake(){try{if(routed&&last&&last.state==='suspended')last.resume().catch(function(){})}catch(e){}}
+  window.__alWakeAC=wake;
+  var HMp=window.HTMLMediaElement&&HTMLMediaElement.prototype;
+  if(HMp){var pl=HMp.play;HMp.play=function(){wake();return pl.apply(this,arguments)};
+    var sd=Object.getOwnPropertyDescriptor(HMp,'src');if(sd&&sd.set)Object.defineProperty(HMp,'src',{configurable:true,enumerable:sd.enumerable,get:sd.get,set:function(v){if(v&&!/^data:/.test(v)&&this.autoplay)wake();return sd.set.call(this,v)}})}
   /* lyric clock compensation: audio routed through WebAudio is heard outputLatency later */
   window.__alLat=function(){try{if(!routed||!last||last.state!=='running')return 0;return ((last.outputLatency||0)+(last.baseLatency||0))*1000}catch(e){return 0}};
   A.prototype=D.prototype;Object.setPrototypeOf(A,D);window.AudioContext=A;if(window.webkitAudioContext)window.webkitAudioContext=A;
@@ -157,7 +198,26 @@
   }
   var IC={users:'M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z',
     key:'M12.65 10A5.99 5.99 0 0 0 7 6c-3.31 0-6 2.69-6 6s2.69 6 6 6a5.99 5.99 0 0 0 5.65-4H17v4h4v-4h2v-4H12.65zM7 14c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z',
-    out:'M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z'};
+    out:'M17 7l-1.41 1.41L18.17 11H8v2h10.17l-2.58 2.58L17 17l5-5zM4 5h8V3H4c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h8v-2H4V5z',
+    /* lx-music-mobile icon "exit2" (power), viewBox 0 0 1024 1024 */
+    power:'M469.685 572.65v-572.65h84.628v572.65zM511.999 1023.998q-104.374 0-196.76-40.198t-161.498-109.312-109.312-161.498-40.198-196.76q0-112.837 47.956-210.865t135.405-174.192l59.24 59.24q-74.754 60.651-116.364 144.573t-41.609 181.246q0 176.308 123.416 299.724t299.724 123.416 299.724-123.416 123.416-299.724q0-97.322-41.609-182.655t-113.543-143.163l60.651-59.24q84.628 71.934 131.878 172.077t47.25 212.981q0 104.374-40.198 196.76t-108.606 161.498-160.793 109.312-198.171 40.198z'};
+  /* 退出应用 (Android app only, 2026-10-20): same as lx-music-mobile's drawer nav_exit — confirm "确定要退出应用吗？" then exit */
+  function exitConfirm(){
+    if(document.getElementById('m-exit-modal'))return;
+    var o=document.createElement('div');o.id='m-exit-modal';
+    o.style.cssText='position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center';
+    var bs='flex:1 1 0;border:none;border-radius:.375rem;padding:.6rem 0;font-size:.875rem;cursor:pointer;';
+    o.innerHTML='<div role="dialog" aria-modal="true" style="background:var(--color-content-background,#fff);color:var(--color-font,#333);border-radius:.5rem;width:min(86vw,20rem);box-shadow:0 .5rem 2rem rgba(0,0,0,.25);overflow:hidden">'+
+      '<div style="padding:1.5rem 1.25rem 1.25rem;font-size:.95rem;line-height:1.5;text-align:center">确定要退出应用吗？</div>'+
+      '<div style="display:flex;gap:.75rem;padding:0 1rem 1rem"><button type="button" class="m-exit-no" style="'+bs+'background:var(--color-button-background,rgba(91,110,225,.12));color:var(--color-button-font,var(--color-primary,#5b6ee1))">取消</button>'+
+      '<button type="button" class="m-exit-yes" style="'+bs+'background:var(--color-primary,#5b6ee1);color:#fff">是的，没错</button></div></div>';
+    function close(){o.remove();document.removeEventListener('keydown',esc,true)}
+    function esc(e){if(e.key==='Escape'){e.stopPropagation();close()}}
+    o.addEventListener('click',function(e){if(e.target===o)close()});
+    o.querySelector('.m-exit-no').onclick=close;
+    o.querySelector('.m-exit-yes').onclick=function(){close();try{window.AndroidBridge.exitApp()}catch(e){}};
+    document.addEventListener('keydown',esc,true);document.body.appendChild(o);
+  }
   /* user management as a modal (iframe) so playback is never interrupted (2026-10-11) */
   function openAdmin(src,title){
     src=src||'/__gw/admin';title=title||'用户管理'; /* also used for 账号音源 /al-login/ (2026-10-14) */
@@ -189,12 +249,12 @@
   function menu(){
     if(!me)return;var aside=document.querySelector('.aside');if(!aside||document.getElementById('m-gw-menu'))return;
     var ref=aside.querySelector('.aside-nav'),h=ref?[].filter.call(ref.classList,function(c){return c.indexOf('svelte-')===0})[0]||'':'';
-    function item(id,label,icon,href){
-      return '<li class="nav-item '+h+'" role="presentation"><a id="'+id+'" role="tab" data-ignore-tip="" class="link '+h+'" href="'+href+'" aria-label="'+label+'"><div class="left '+h+'"><div class="icon '+h+'"><svg class="'+h+'" viewBox="0 0 24 24" fill="currentColor"><path d="'+icon+'"/></svg></div> <span class="nav-name '+h+'">'+label+'</span></div></a></li>';
+    function item(id,label,icon,href,vb){
+      return '<li class="nav-item '+h+'" role="presentation"><a id="'+id+'" role="tab" data-ignore-tip="" class="link '+h+'" href="'+href+'" aria-label="'+label+'"><div class="left '+h+'"><div class="icon '+h+'"><svg class="'+h+'" viewBox="'+(vb||'0 0 24 24')+'" fill="currentColor"><path d="'+icon+'"/></svg></div> <span class="nav-name '+h+'">'+label+'</span></div></a></li>';
     }
     var d=document.createElement('div');d.id='m-gw-menu';d.style.cssText='margin-top:auto;padding:.5rem 0 .75rem;flex:none';
     d.innerHTML='<div style="padding:0 1.25rem .25rem;font-size:.75rem;color:var(--color-font,inherit);display:flex;align-items:center;gap:.25rem"><span style="opacity:.55">当前用户：<span id="m-gw-uname"></span></span><button type="button" id="m-gw-ren" title="修改用户名" aria-label="修改用户名" style="border:none;background:none;padding:.15rem;cursor:pointer;color:inherit;opacity:.55;display:flex;line-height:0"><svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg></button></div>'+
-      '<ul class="aside-nav '+h+'" role="menu">'+item('m-gw-acc','账号音源',IC.key,'/al-login/')+(me.role==='admin'?item('m-gw-admin','用户管理',IC.users,'/__gw/admin'):'')+item('m-gw-out','退出登录',IC.out,'/__gw/logout')+'</ul>';
+      '<ul class="aside-nav '+h+'" role="menu">'+item('m-gw-acc','账号音源',IC.key,'/al-login/')+(me.role==='admin'?item('m-gw-admin','用户管理',IC.users,'/__gw/admin'):'')+item('m-gw-out','退出登录',IC.out,'/__gw/logout')+(window.AndroidBridge&&typeof window.AndroidBridge.exitApp==='function'?item('m-gw-exit','退出应用',IC.power,'#','0 0 1024 1024'):'')+'</ul>';
     aside.appendChild(d);
     document.getElementById('m-gw-uname').textContent=me.name;
     document.getElementById('m-gw-ren').addEventListener('click',function(){
@@ -203,6 +263,7 @@
         if(j.ok){me.name=j.name;document.getElementById('m-gw-uname').textContent=j.name}else alert(j.err||'修改失败')}).catch(function(){alert('修改失败，请稍后再试')});
     });
     var ad=document.getElementById('m-gw-admin');if(ad)ad.addEventListener('click',function(e){e.preventDefault();openAdmin()});
+    var ex=document.getElementById('m-gw-exit');if(ex)ex.addEventListener('click',function(e){e.preventDefault();exitConfirm()});
     var ac=document.getElementById('m-gw-acc');if(ac)ac.addEventListener('click',function(e){e.preventDefault();openAdmin('/al-login/','账号音源（扫码登录）')});
   }
   function tick(){autoLogin();menu()}
@@ -277,7 +338,7 @@
    zoom makes Chrome report offsetX/clientX in visual px while clientWidth stays local, so mouse events inside the zoomed detail page are rescaled. */
 (function(){
   var MQ='(min-width: 821px) and (not (pointer: coarse))',STEP=5,mq=window.matchMedia(MQ);
-  var CFG={main:{key:'al-scale-main',def:125,min:80,max:200},detail:{key:'al-scale-detail2',def:100,min:50,max:150}};
+  var CFG={main:{key:'al-scale-main',def:125,min:80,max:200},detail:{key:'al-scale-detail2',def:125,min:50,max:150}};
   function get(k){var c=CFG[k],v=parseInt(localStorage.getItem(c.key),10);return v>=c.min&&v<=c.max?v:c.def}
   function set(k,v){var c=CFG[k];v=Math.max(c.min,Math.min(c.max,v));localStorage.setItem(c.key,v);apply();paint()}
   var st=document.getElementById('m-scale-style');if(!st){st=document.createElement('style');st.id='m-scale-style';(document.head||document.documentElement).appendChild(st)}
@@ -634,7 +695,10 @@
    Overlay inside #app-right's view area, so the native router/state is untouched; any navigation closes it. */
 (function(){
   if(/^\/__gw\//.test(location.pathname))return;
-  var HOME='M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z',prevHash=null,on=false,opened=false,gen=0,drawnN=-1;
+  var HOME='M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z',prevHash=null,on=false,gen=0;
+  var bootHome=/^\/(?:index\.html)?$/.test(location.pathname)&&(!location.hash||location.hash==='#/'||location.hash==='#/home');
+  var homeGrid=null,sidebar=null,listSignature=null;
+  var listObserver=new MutationObserver(function(){refreshLists()});
   function el(tag,cls,txt){var e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e}
   function view(){var r=document.getElementById('app-right');if(!r)return null;var tb=r.querySelector('.toolbar');var v=tb&&tb.nextElementSibling;return v||null}
   function nav(){
@@ -649,9 +713,8 @@
   /* AL's router has no /home route: its catch-all replaceState()s #/home to the last list. While 主页 is shown keep #/home in the URL and remember that route instead. */
   var _rs=history.replaceState,rehome=0;
   history.replaceState=function(st,t,u){var r=_rs.apply(history,arguments);try{if(on&&u!=null){var x=String(u),k=x.indexOf('#'),h=k>=0?x.slice(k):'';if(h&&h!=='#/home'){prevHash=h;rehome++;setTimeout(function(){rehome--;if(on&&location.hash===h)_rs.call(history,history.state,'','#/home')},0)}}}catch(e){}return r};
-  window.addEventListener('popstate',function(){if(location.hash==='#/home'&&!on)show()});
   function restore(){if(!on&&location.hash==='#/home'&&prevHash!=null){try{history.replaceState(history.state,'',prevHash||location.pathname+location.search)}catch(e){}}}
-  function hide(nav){if(!on)return;on=false;if(nav)setTimeout(restore,400);else restore();closeEd();gen++;var b=document.getElementById('m-home');if(b)b.remove();document.documentElement.classList.remove('m-home-on');var n=document.getElementById('m-home-nav');if(n)n.classList.remove('m-active')}
+  function hide(nav){if(!on)return;on=false;if(nav)setTimeout(restore,400);else restore();closeEd();gen++;listObserver.disconnect();sidebar=null;homeGrid=null;var b=document.getElementById('m-home');if(b)b.remove();document.documentElement.classList.remove('m-home-on');var n=document.getElementById('m-home-nav');if(n)n.classList.remove('m-active')}
   function fmtTime(ts){try{return new Date(ts).toLocaleString('zh-CN',{hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})}catch(e){return ''}}
   function noticeCard(box,n){
     var c=el('div','m-home-card m-home-notice');var hd=el('div','m-home-nh');
@@ -677,7 +740,7 @@
   }
   var covers={},HEART='M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z';
   /* 每日推荐 cover (2026-10-12): fixed vector sun, not editable */
-  function isDaily(l){return l&&l.name==='每日推荐'&&l.type==='general'}
+  function isDaily(l){return l&&l.name==='每日推荐'}
   var SUN='<svg class="m-home-heart m-home-sun" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="12" r="4.6"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 1.8v2.6M12 19.6v2.6M1.8 12h2.6M19.6 12h2.6M4.8 4.8l1.85 1.85M17.35 17.35l1.85 1.85M4.8 19.2l1.85-1.85M17.35 6.65l1.85-1.85"/></g></svg>';
   function isEmo(e){try{return e.length<=32&&[...new Intl.Segmenter('zh',{granularity:'grapheme'}).segment(e)].length===1&&/^[\p{Extended_Pictographic}\p{Emoji_Component}\u200D\uFE0F\u20E3]+$/u.test(e)&&/\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20E3/u.test(e)}catch(x){return false}}
   function paint(cv,l,love){
@@ -685,7 +748,7 @@
     if(love){cv.innerHTML='<svg class="m-home-heart" viewBox="0 0 24 24" fill="currentColor"><path d="'+HEART+'"/></svg>';return}
     /* 2026-10-20: every list except 我喜欢 uses its first song's cover (window.__alLcov); no emoji */
     cv.dataset.lid=l.id;cv.dataset.ph=Array.from(l.name||'?')[0];
-    var u=window.__alLcov&&window.__alLcov.get(l.id);
+    var u=l.cover;
     if(u){var im=el('img','m-home-img');im.referrerPolicy='no-referrer';im.decoding='async';im.alt='';im.onerror=function(){im.remove();if(!cv.querySelector('.m-home-ph'))cv.appendChild(el('span','m-home-ph',cv.dataset.ph))};im.src=u;cv.appendChild(im)}
     else cv.appendChild(el('span','m-home-ph',cv.dataset.ph));
   }
@@ -714,63 +777,76 @@
     p.style.left=x+'px';p.style.top=y+'px';setTimeout(function(){inp.focus();inp.select()},30);
   }
   document.addEventListener('mousedown',function(e){var p=document.getElementById('m-home-ed');if(p&&!p.contains(e.target))closeEd()});
-  function listCard(grid,l,my){
-    var love=l.id===my,c=el('a','m-home-card m-home-list');c.href='#/library?id='+encodeURIComponent(l.id);
+  function listCard(grid,l){
+    var love=l.id==='love',c=el('a','m-home-card m-home-list');c.href='#/library?id='+encodeURIComponent(l.id);
     var cv=el('div','m-home-cover'+(love?' love':''));paint(cv,l,love);
     var wrapC=el('div','m-home-cw');wrapC.appendChild(cv);
     if(false){var eb=el('button','m-home-eb');eb.type='button';eb.title='修改封面';eb.setAttribute('aria-label','修改封面');
       eb.innerHTML='<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>';
       eb.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();editCover(eb,cv,l)});wrapC.appendChild(eb)}
     c.appendChild(wrapC);
-    c.appendChild(el('div','m-home-ln',l.name));var meta=el('div','m-home-lm',l.type==='remote'?'收藏的在线歌单':(love?'我喜欢的歌曲':(l.name==='每日推荐'&&l.type==='general'?'每天自动更新':'自建歌单')));c.appendChild(meta);
-    c.addEventListener('click',function(){closeEd();hide(true);setTimeout(function(){fromHome=location.hash},400)});
+    var label=love?'我喜欢的歌曲':(isDaily(l)?'每天自动更新':'歌单');
+    c.appendChild(el('div','m-home-ln',l.name));c.appendChild(el('div','m-home-lm',l.count===''?label:l.count+' 首 · '+label));
+    c.addEventListener('click',function(e){if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;closeEd();hide(true);setTimeout(function(){fromHome=location.hash},400)});
     grid.appendChild(c);
-    var g=gen;try{Promise.resolve(window.__alLib.musics(l.id)).then(function(ms){if(g!==gen||!ms)return;meta.textContent=ms.length+' 首 · '+meta.textContent}).catch(function(){})}catch(e){}
   }
-  function show(){
-    var v=view();if(!v){setTimeout(show,300);return}
-    var boot=!opened;hide(true);on=true;opened=true;drawnN=-1;
-    if(location.hash!=='#/home'){prevHash=location.hash;try{history[boot?'replaceState':'pushState'](history.state,'','#/home')}catch(e){}}else if(prevHash==null)prevHash='';var g=++gen;document.documentElement.classList.add('m-home-on');
+  function refreshLists(){
+    if(!homeGrid)return;
+    var side=document.querySelector('#app-main .aside'),next=side&&side.querySelector('.my-list-container');
+    if(next!==sidebar){listObserver.disconnect();sidebar=next;if(sidebar)listObserver.observe(sidebar,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['src','aria-label','data-id']})}
+    // Mirror the native sidebar instead of relying on private, version-specific bundle hooks.
+    var lists=[],status='';
+    if(sidebar){
+      sidebar.querySelectorAll('.list-item[data-id]').forEach(function(row){
+        var id=row.dataset.id;
+        if(id!=='love'&&row.classList.contains('default-list'))return;
+        var item=row.querySelector('.container[aria-label]');
+        if(!id||!item)return;
+        var count=item.querySelector('.meta'),cover=item.querySelector('.left img[src]');
+        var coverUrl=cover?cover.getAttribute('src'):(window.__alLcov&&window.__alLcov.get(id));
+        lists.push({id:id,name:item.getAttribute('aria-label'),count:count?count.textContent.trim():'',cover:coverUrl||''});
+      });
+      if(!lists.length)status='还没有歌单';
+    }else{
+      var tip=side&&side.querySelector('.list-container.tip');
+      status=tip&&/^Load failed:/.test(tip.textContent.trim())?'歌单加载失败，请刷新页面':'正在加载歌单…';
+    }
+    var signature=JSON.stringify([status,lists]);
+    if(signature===listSignature)return;
+    listSignature=signature;homeGrid.textContent='';
+    lists.forEach(function(l){listCard(homeGrid,l)});
+    if(status)homeGrid.appendChild(el('div','m-home-empty',status));
+  }
+  function show(replace){
+    var v=view();if(!v)return;
+    var existing=document.getElementById('m-home');if(on&&existing&&existing.parentNode===v){refreshLists();return}
+    if(existing)existing.remove();
+    bootHome=false;on=true;
+    if(location.hash!=='#/home'){prevHash=location.hash;try{history[replace===true?'replaceState':'pushState'](history.state,'','#/home')}catch(e){}}else if(prevHash==null)prevHash='';var g=++gen;document.documentElement.classList.add('m-home-on');
     var n=document.getElementById('m-home-nav');if(n)n.classList.add('m-active');
     var b=el('div');b.id='m-home';var wrap=el('div','m-home-wrap');b.appendChild(wrap);
     wrap.appendChild(el('h2','m-home-h','主页'));
     var nb=el('div','m-home-nbox');wrap.appendChild(nb);
     pbox=el('div','m-home-nbox m-home-pbox');wrap.appendChild(pbox);
-    wrap.appendChild(el('h3','m-home-sh','我的歌单'));var grid=el('div','m-home-grid');wrap.appendChild(grid);
+    wrap.appendChild(el('h3','m-home-sh','我的歌单'));homeGrid=el('div','m-home-grid');listSignature=null;wrap.appendChild(homeGrid);
     if(getComputedStyle(v).position==='static')v.style.position='relative';
     v.appendChild(b);
     fetch('/__gw/notice',{credentials:'same-origin',cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(j){if(g===gen&&j&&j.text)noticeCard(nb,j)}).catch(function(){});
     pushCards();
-    (function fill(t){
-      if(g!==gen)return;
-      if(!window.__alLib){if(t<40)setTimeout(function(){fill(t+1)},250);else grid.appendChild(el('div','m-home-empty','歌单加载失败，请刷新页面'));return}
-      var ls=[];try{ls=window.__alLib.lists()}catch(e){}
-      var love=ls.filter(function(l){return l.name==='我喜欢'})[0];
-      var mine=ls.filter(function(l){return l.type});
-      if(!love&&!mine.length&&t<40){setTimeout(function(){fill(t+1)},250);return}
-      var draw=function(){if(g!==gen)return;grid.textContent='';
-      if(love)listCard(grid,love,love.id);
-      drawnN=mine.length;mine.forEach(function(l){listCard(grid,l,love&&love.id)});
-      if(!mine.length)grid.appendChild(el('div','m-home-empty','还没有自建或收藏的歌单，可以在左侧“我的列表”里新建，或在在线歌单里点收藏。'));
-      };
-      draw();
-    })(0);
+    refreshLists();
   }
-  /* the app redirects to its last list right after boot: ignore route changes the user did not cause during the first seconds */
-  var autoAt=0,act=0;['pointerdown','keydown','touchstart'].forEach(function(t){document.addEventListener(t,function(){act=Date.now()},true)});
-  window.addEventListener('hashchange',function(){if(location.hash==='#/home'){if(!on)show();return}if(on&&rehome>0)return;if(Date.now()-autoAt<6000&&Date.now()-act>1500){if(on){prevHash=location.hash;try{history.replaceState(history.state,'','#/home')}catch(e){}}return}hide()});
+  window.addEventListener('hashchange',function(){if(location.hash==='#/home'){if(!on){if(view())show();else bootHome=true}return}if(!rehome)hide()});
   document.addEventListener('click',function(e){if(!on)return;var a=e.target.closest&&e.target.closest('#app-main .aside a, #app-main .aside .my-list-container .container');if(a&&a.id!=='m-home-nav')hide(true)},true);
   window.__alObs(function(){nav();if(on&&!document.getElementById('m-home'))show();
-    /* user lists can load after 主页 rendered (or a list was added/removed): redraw when the count changes */
-    if(on&&drawnN>=0&&window.__alLib&&window.__alLib.ul&&window.__alLib.ul().filter(function(l){return l.type}).length!==drawnN&&!document.getElementById('m-home-ed'))show();
-    if(!opened&&document.querySelector('#app-main .aside .aside-nav')&&view()&&window.__alLib){autoAt=Date.now();show()}});
+    if(on)refreshLists();
+    if(bootHome&&document.getElementById('m-home-nav')&&view())show(true)});
   /* toolbar 返回 after opening a list from 主页 goes back to 主页 (native back only knows online-search history) */
   var fromHome=null;
   window.addEventListener('hashchange',function(){if(fromHome&&location.hash!==fromHome)fromHome=null});
   document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('#app-right .toolbar [aria-label="返回"]');
     if(!b||on||!fromHome||location.hash!==fromHome)return;e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();fromHome=null;show()},true);
   window.__alHome={show:show,hide:hide,pushes:pushCards,
-    cover:function(id){if(!on)return;var cs=document.querySelectorAll('#m-home .m-home-cover:not(.love)');for(var i=0;i<cs.length;i++)if(cs[i].dataset.lid===id){var l={id:id,name:cs[i].dataset.ph};paint(cs[i],l,false)}}};
+    cover:function(){if(on)refreshLists()}};
 })();
 /* 每日推荐 (2026-10-12): the gateway builds 30 songs a day (/__gw/daily, QQ similar songs from history + lists);
    keep a native list named 每日推荐 (first in 我的列表) overwritten with today's songs via the bundle's list actions (__alLib.act). */
@@ -819,67 +895,67 @@
 /* Folia 详情页 (2026-10-14): the song-detail page can render with Folia Major's lyric visualizer (AGPL-3.0, chthollyphile).
    localStorage al-detail-style = 'folia' | 'al' (原版); unset → 原版 on phones, Folia on desktop (2026-10-14). The bundle /__m/folia/folia-player.js is import()ed only when
    the detail page opens in Folia style, mounted full-screen in #m-folia (shadow DOM) over .play-detail, and unmounted (no rAF /
-   WebGL left running) when the page closes or the user switches to 原版. Needs bundle hooks __alPl.info/exec/detail/shown + __alLrc.off;
-   if they or the bundle are missing it falls back to the original page with a console warning. Switching never touches playback. */
+   WebGL left running) when the page closes or the user switches to 原版. The web player's Folia bridge supplies state and controls.
+   If the bridge or bundle is missing, the original page stays visible. Switching never touches playback. */
 (function(){
   if(/^\/__gw\//.test(location.pathname))return;
-  var FV='6',K='al-detail-style',SRC='/__m/folia/folia-player.js?v='+FV;
+  var FV='10',K='al-detail-style',SRC='/__m/folia/folia-player.js?v='+FV;
   var mqP=window.matchMedia('(max-width: 820px), (pointer: coarse) and (max-width: 1024px)');
-  var mod=null,loading=null,handle=null,host=null,failed=false,warned=false,pdSeen=null,closing=0;
+  var mod=null,loading=null,pending=null,handle=null,host=null,failed=false,warned=false;
   function style(){var d=mqP.matches?'al':'folia';try{var v=localStorage.getItem(K);return v==='al'||v==='folia'?v:d}catch(e){return d}}
   function setStyle(v){try{localStorage.setItem(K,v)}catch(e){}sync();paintTog()}
-  function hooks(){var P=window.__alPl,L=window.__alLrc;return !!(P&&P.info&&P.exec&&P.progress&&L&&L.t)}
   function warn(m,e){if(!warned){warned=true;console.warn('[folia] '+m+' — using the original detail page',e||'')}}
-  function exec(c,a){try{var P=window.__alPl;if(arguments.length>1)P.exec(c,a);else P.exec(c)}catch(e){console.warn('[folia]',c,e)}}
-  var api={
-    snapshot:function(){var P=window.__alPl,m=P.info()||{},g=P.progress()||{};
-      return {id:m.id!=null?String(m.id):null,name:m.name||'',singer:m.singer||'',album:m.album||'',pic:m.pic||null,lrc:m.lrc||null,tlrc:m.tlrc||null,rlrc:m.rlrc||null,awlrc:m.awlrc||null,
-        playing:!!P.playing(),duration:+g.maxPlayTime||0,volume:P.vol?+P.vol()||0:1,muted:P.mute?!!P.mute():false,rate:P.rate?+P.rate()||1:1,playMode:P.pmode?String(P.pmode()||'listLoop'):'',loved:P.loved?!!P.loved():null}},
-    time:function(){var L=window.__alLrc,t=+L.t()||0;return t+(L.off?+L.off()||0:0)},
-    toggle:function(){exec('player.togglePlay')},
-    prev:function(){exec('player.skipPrev')},
-    next:function(){exec('player.skipNext')},
-    seek:function(s){try{window.__alPl.seek(Math.max(0,+s||0))}catch(e){}},
-    setVolume:function(v){exec('player.setVolume',Math.round(Math.max(0,Math.min(1,+v||0))*100)/100)},
-    setMute:function(m){exec('player.setVolumeMute',!!m)},
-    close:function(){var P=window.__alPl;unmount(true);if(P&&P.detail){P.detail(false);return}var b=document.querySelector('.play-detail button.hide');if(b)b.click();else unmount()},
-    toOriginal:function(){setStyle('al')},
-    setLoved:function(v){try{var P=window.__alPl;if(P.love)P.love(!!v)}catch(e){console.warn('[folia] love',e)}},
-    setPlayMode:function(m){try{var P=window.__alPl;if(P.setPmode)P.setPmode(String(m))}catch(e){console.warn('[folia] mode',e)}},
-    queue:function(){var P=window.__alPl;if(!P||!P.queue)return null;var q=P.queue()||[];return q.map(function(x){var m=x.musicInfo||{};var pu=(m.meta&&m.meta.picUrl)||null;if(pu&&/^http:\/\//.test(pu))pu='https://'+pu.slice(7);if(pu){pu=pu.replace(/(y\.gtimg\.cn\/music\/photo_new\/T00\dR)\d+x\d+/,'$1150x150');if(/music\.126\.net\//.test(pu)&&pu.indexOf('param=')<0)pu+=(pu.indexOf('?')<0?'?':'&')+'param=100y100'}return {id:String(x.itemId),name:m.name||'',singer:m.singer||'',later:!!x.playLater,pic:pu}})},
-    currentItem:function(){var P=window.__alPl;try{var c=P&&P.cur?P.cur():null;return c!=null?String(c):null}catch(e){return null}},
-    playItem:function(id){try{var P=window.__alPl;if(P.playItem)P.playItem(String(id))}catch(e){console.warn('[folia] playItem',e)}},
-    fail:function(e){failed=true;warn('view crashed',e);unmount()},
-    isPhone:function(){return mqP.matches}
-  };
+  function api(P){
+    function action(name){return function(){try{Promise.resolve(P[name].apply(P,arguments)).catch(function(e){console.warn('[folia]',name,e)})}catch(e){console.warn('[folia]',name,e)}}}
+    return Object.assign({},P,{prev:action('prev'),next:action('next'),setLoved:action('setLoved'),setPlayMode:action('setPlayMode'),
+      close:function(){unmount(true);P.close()},
+      toOriginal:function(){setStyle('al')},
+      fail:function(e){failed=true;warn('view crashed',e);unmount()},
+      analyser:function(){var a=null;try{a=P.analyser()}catch(e){window.__alAnaErr=String(e&&e.message||e)}
+        if(a){window.__alAna=a;if(a.context.state==='suspended')a.context.resume().catch(function(){})}
+        if(window.__alAnaDiag)window.__alAnaDiag(a);
+        return a},
+      isPhone:function(){return mqP.matches},
+      /* 2026-11-30 副歌标记: chorus start (seconds) from __alChorus, read by Folia's progress bar */
+      snapshot:function(){var v=P.snapshot();try{v.chorus=window.__alChorus?window.__alChorus.start(v.id):null}catch(e){v.chorus=null}return v}
+    });
+  }
   function load(){
     if(mod)return Promise.resolve(mod);
-    if(!loading)loading=import(SRC).then(function(m){if(!m||typeof m.mount!=='function')throw new Error('bad module');mod=m;return m});
+    if(!loading)loading=import(SRC).then(function(m){if(!m||typeof m.mount!=='function')throw new Error('bad module');mod=m;return m})
+      .catch(function(e){loading=null;throw e});
     return loading;
   }
-  function mount(pd){
-    if(handle||failed)return;
-    if(!host){host=document.createElement('div');host.id='m-folia';
-      ['click','mousedown','pointerdown','dblclick','contextmenu','wheel','keydown','touchstart'].forEach(function(t){host.addEventListener(t,function(e){e.stopPropagation()})})}
+  function mount(pd,P){
+    if(handle||pending&&pending.pd===pd||failed)return;
+    var request={pd:pd};pending=request;
     load().then(function(m){
-      if(handle||failed||style()!=='folia'||!document.querySelector('.play-detail'))return;
+      if(pending!==request)return;
+      pending=null;
+      if(failed||style()!=='folia'||!P.shown()||!pd.isConnected)return;
+      host=document.createElement('div');host.id='m-folia';
+      ['click','mousedown','pointerdown','dblclick','contextmenu','wheel','keydown','touchstart'].forEach(function(t){host.addEventListener(t,function(e){e.stopPropagation()})});
       var z=parseInt(getComputedStyle(pd).zIndex,10);host.style.zIndex=String((z>0?z:10)+5);
-      host.classList.remove('m-out');document.body.appendChild(host);
-      try{handle=m.mount(host,api)}catch(e){failed=true;warn('mount failed',e);host.remove();document.documentElement.classList.remove('m-folia-on');return}
+      document.body.appendChild(host);
+      try{handle=m.mount(host,api(P))}catch(e){failed=true;warn('mount failed',e);unmount();return}
       document.documentElement.classList.add('m-folia-on');
-    }).catch(function(e){failed=true;loading=null;warn('bundle failed to load',e);document.documentElement.classList.remove('m-folia-on')});
+    },function(e){if(pending!==request)return;pending=null;failed=true;warn('bundle failed to load',e)});
   }
-  /* each mode paints only its own page (2026-10-20): in Folia mode the original .play-detail stays hidden while it slides in
-     (m-folia-on is set before the Folia bundle resolves) and while it slides out after close (m-folia-hold until it is gone). */
+  /* Keep the original usable while Folia loads, then hide it until the Folia close animation finishes. */
   var holdT=0;
   function hold(){var d=document.documentElement,t0=Date.now();d.classList.add('m-folia-hold');clearInterval(holdT);
-    holdT=setInterval(function(){var pd=document.querySelector('.play-detail'),P=window.__alPl,shown=pd&&(!(P&&P.shown)||P.shown());
+    holdT=setInterval(function(){var pd=document.querySelector('.play-detail'),P=window.__alFoliaPlayer,shown=pd&&P&&P.shown();
       if(!pd||Date.now()-t0>1500||shown&&style()!=='folia'){clearInterval(holdT);d.classList.remove('m-folia-hold')}},80)}
+  /* close animation (2026-10-20, user): on a real close (keep) the Folia view slides/fades out (.m-out, mirrors m-folia-in) before it unmounts;
+     a fresh host is made if it is reopened meanwhile. */
   function unmount(keep){
-    if(keep)hold();
+    if(keep&&handle)hold();
+    pending=null;
     document.documentElement.classList.remove('m-folia-on');
+    if(keep&&handle&&host&&host.parentNode){var h0=handle,hs=host;handle=null;host=null;hs.classList.add('m-out');
+      setTimeout(function(){try{h0.unmount()}catch(e){}hs.remove()},300);return}
     if(handle){var h=handle;handle=null;try{h.unmount()}catch(e){}}
-    if(host&&host.parentNode)host.remove();
+    if(host){host.remove();host=null}
   }
   function paintTog(){
     var t=document.getElementById('m-folia-tog');if(!t)return;
@@ -895,15 +971,16 @@
   }
   function sync(){
     var pd=document.querySelector('.play-detail');
-    var P=window.__alPl,shown=!(P&&P.shown)||P.shown();   /* hidden but still animating out: drop Folia right away */
-    if(!pd||!shown){if(handle||host&&host.parentNode||document.documentElement.classList.contains('m-folia-on'))unmount(style()==='folia');return}
+    var P=window.__alFoliaPlayer;
+    if(!pd||P&&!P.shown()){if(handle||pending)unmount(style()==='folia');return}
     tog(pd);
-    if(style()==='folia'&&!failed){if(!hooks()){warn('bundle hooks missing (stale indexBzjGy48v.js?)');return}
-      var d=document.documentElement;if(d.classList.contains('m-folia-hold')){clearInterval(holdT);d.classList.remove('m-folia-hold')}d.classList.add('m-folia-on');mount(pd)}
-    else if(handle||host&&host.parentNode||document.documentElement.classList.contains('m-folia-on'))unmount();
+    if(style()==='folia'&&!failed){if(!P){warn('player bridge missing');return}
+      var d=document.documentElement;if(d.classList.contains('m-folia-hold')){clearInterval(holdT);d.classList.remove('m-folia-hold')}mount(pd,P)}
+    else if(handle||pending)unmount();
   }
   window.__alFolia={style:style,set:setStyle,mod:function(){return mod},state:function(){return {style:style(),mounted:!!handle,failed:failed,loaded:!!mod,mode:mod&&mod.getMode?mod.getMode():null}}};
   if(window.__alObs)window.__alObs(sync);
+  if(mqP.addEventListener)mqP.addEventListener('change',function(){sync();paintTog()});
 })();
 
 /* 歌单管理 (2026-10-14): toolbar in the sidebar 我的列表 header — 新建 (blank or from a share link), 更新 (re-sync link-imported lists), 多选管理 (batch update / delete).
@@ -1520,4 +1597,74 @@
     if(row<3)s.textContent=(stop?'已取消：':'完成：')+'成功 '+ok+' 首'+(fail?'，失败 '+fail+' 首':'');
     b.querySelector('button').textContent='关闭';b.querySelector('button').onclick=function(){b.remove()};busy=null;setTimeout(function(){b.remove()},8000)}
   window.__alDLgo=function(list,done){if(!window.__alDLok)return;list=(list||[]).filter(function(m){return m&&!m.isLocal});if(!list.length){alert('本地歌曲无需下载');return}dialog(list,done)};
+})();
+
+/* Folia visualizer analyser (2026-10-25): phone browsers may hold AL's AudioContext suspended once audio is routed through it;
+   resume it on any user gesture (window capture runs before Folia's stopPropagation), and report the analyser state once per page */
+(function(){
+  function res(){var a=window.__alAna;try{if(a&&a.context.state==='suspended')a.context.resume().catch(function(){})}catch(e){}}
+  ['pointerdown','touchend','click','keydown'].forEach(function(t){window.addEventListener(t,res,true)});
+  var sent=false;window.__alAnaDiag=function(a){if(sent)return;sent=true;setTimeout(function(){try{var x=window.__alAna||a,st=x?x.context.state:'null',sum=-1;
+    if(x){var d=new Uint8Array(x.frequencyBinCount);x.getByteFrequencyData(d);sum=0;for(var i=0;i<d.length;i++)sum+=d[i]}
+    var P=window.__alFoliaPlayer;new Image().src='/__m/diag.gif?k=ana&s='+encodeURIComponent(st)+'&sum='+sum+'&pl='+(P&&P.snapshot().playing?1:0)+'&e='+encodeURIComponent((window.__alAnaErr||'').slice(0,120))+'&t='+Date.now()}catch(e){}},4000)};
+})();
+
+/* account-source login expiry alert (2026-11-29): accsrc marks a platform expired when a play URL call gets 401;
+   show one toast per platform per session, tap opens 账号音源 (/al-login/). */
+(function(){
+  var N={wy:'网易云音乐',tx:'QQ音乐',kg:'酷狗音乐'};
+  function show(names){
+    var box=document.getElementById('m-push-toasts');if(!box){box=document.createElement('div');box.id='m-push-toasts';document.body.appendChild(box)}
+    var t=document.createElement('div');t.className='m-push-toast';t.style.cursor='pointer';
+    t.innerHTML='<button class="x" type="button" aria-label="关闭">×</button><div class="h">账号音源登录已过期</div><div class="b"></div>';
+    t.querySelector('.b').textContent=names.join('、')+' 的登录已失效，这些平台的歌会播放失败。点这里重新扫码登录。';
+    ['mousedown','pointerdown','dblclick','contextmenu','wheel','touchstart'].forEach(function(ev){t.addEventListener(ev,function(e){e.stopPropagation()})});
+    function close(){t.classList.add('out');setTimeout(function(){t.remove()},250)}
+    t.addEventListener('click',function(e){e.stopPropagation();close();if(e.target.classList.contains('x'))return;var a=document.getElementById('m-gw-acc');if(a)a.click();else location.href='/al-login/'});
+    box.appendChild(t);setTimeout(close,30000);
+  }
+  function check(){
+    if(document.hidden)return;
+    fetch('/al-login/api/state',{credentials:'same-origin',cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(d){
+      if(!d||!d.enabled||!d.platforms)return;var out=[];
+      Object.keys(d.platforms).forEach(function(p){var i=d.platforms[p];var k='al-accexp-'+p;
+        if(i&&i.expired){if(!sessionStorage.getItem(k)){sessionStorage.setItem(k,'1');out.push(N[p]||i.name||p)}}else sessionStorage.removeItem(k)});
+      if(out.length)show(out);
+    }).catch(function(){});
+  }
+  setTimeout(check,8000);setInterval(check,5*60e3);
+})();
+
+/* 副歌标记 (2026-11-30, Folia v0.8 port, upstream 64feb29b1): a thin tick at the chorus start on the progress bar, only when the
+   song's platform gives the chorus span (NetEase /song/chorus, KuGou audio_climax, fetched by al-accsrc /al-login/api/chorus).
+   QQ / KuWo / MiGu / local songs get none (never guessed from repeated lines). Folia reads it through api.snapshot().chorus;
+   this block draws it on the original detail page. Off switch: localStorage al-chorus-mark = '0' (Folia settings toggle). */
+(function(){
+  if(/^\/__gw\//.test(location.pathname))return;
+  var K='al-chorus-mark',cache={},inflight={},curKey=null,curMid=null;
+  function on(){try{return localStorage.getItem(K)!=='0'}catch(e){return true}}
+  function curInfo(){var P=window.__alPl;if(!P||!P.queue||!P.cur)return null;var id=P.cur();if(id==null)return null;var q=P.queue()||[];
+    for(var i=0;i<q.length;i++)if(q[i].itemId==id)return q[i].musicInfo||null;return null}
+  function keyOf(m){if(!m||m.isLocal)return null;var me=m.meta||{},s=String(me.source||'');
+    if(s==='wy'||/netease/i.test(s)){var id=String(me.musicId||me.songId||'');return /^\d{1,15}$/.test(id)?'wy|'+id:null}
+    if(s==='kg'||/kugou/i.test(s)){var q=me.qualitys||{},h=me.hash||(q['128k']&&q['128k'].hash)||(q['320k']&&q['320k'].hash)||(q.flac&&q.flac.hash)||'';return /^[0-9a-f]{32}$/i.test(h)?'kg|'+h.toUpperCase():null}
+    return null}
+  function get(k){if(!k)return null;if(Object.prototype.hasOwnProperty.call(cache,k))return cache[k];if(inflight[k])return null;inflight[k]=1;var p=k.split('|');
+    fetch('/al-login/api/chorus?s='+p[0]+'&id='+encodeURIComponent(p[1]),{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null}).then(function(j){
+      delete inflight[k];if(!j||j.busy)return;var rg=Array.isArray(j.ranges)?j.ranges:[];cache[k]=rg.length&&isFinite(rg[0][0])?Number(rg[0][0]):null;paint()}).catch(function(){delete inflight[k]});return null}
+  function start(id){if(!on())return null;var m=curInfo();if(!m)return null;if(id!=null&&m.id!=null&&String(m.id)!==String(id))return null;return get(keyOf(m))}
+  function dur(){var P=window.__alPl;try{var g=P&&P.progress&&P.progress();return g&&g.maxPlayTime||0}catch(e){return 0}}
+  function paint(){var ticks=document.querySelectorAll('.m-chorus-tick');var pd=document.querySelector('.play-detail');var st=pd?start(null):null,d=dur(),f=st!=null&&d>0?st/d:null;
+    if(f!=null&&(f<=.01||f>=.99))f=null;
+    if(!pd||f==null||document.documentElement.classList.contains('m-folia-on')){for(var i=0;i<ticks.length;i++)ticks[i].remove();return}
+    var masks=pd.querySelectorAll('[role=slider].progress-mask');
+    for(var j=0;j<masks.length;j++){var mk=masks[j],tr=mk.previousElementSibling;if(!tr||!tr.classList.contains('progress'))continue;var host=tr.parentNode;
+      if(getComputedStyle(host).position==='static')host.style.position='relative';
+      var t=host.querySelector(':scope > .m-chorus-tick');if(!t){t=document.createElement('div');t.className='m-chorus-tick';host.insertBefore(t,mk)}
+      var fill=tr.lastElementChild||tr.firstElementChild,c=fill?getComputedStyle(fill).backgroundColor:'';
+      var h=Math.max(8,tr.offsetHeight+6);t.style.cssText='position:absolute;pointer-events:none;width:2px;border-radius:1px;opacity:.5;z-index:1;height:'+h+'px;left:'+(tr.offsetLeft+f*tr.offsetWidth-1).toFixed(1)+'px;top:'+(tr.offsetTop+tr.offsetHeight/2-h/2).toFixed(1)+'px;background:'+(c&&c!=='rgba(0, 0, 0, 0)'?c:'currentColor')}
+  }
+  window.__alChorus={start:start,paint:paint,on:on,set:function(v){try{localStorage.setItem(K,v?'1':'0')}catch(e){}paint()}};
+  setInterval(function(){if(document.hidden)return;var m=curInfo(),k=keyOf(m);if(k!==curKey){curKey=k;curMid=m&&m.id}if(k)get(k);paint()},1000);
+  window.addEventListener('resize',function(){paint()});
 })();

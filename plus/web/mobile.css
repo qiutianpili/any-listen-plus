@@ -470,3 +470,31 @@ html.m-dragging .m-grip::before{opacity:.9}
 #app-right .view-container>.header>.left .m-lcov{width:100%;height:100%;object-fit:cover;border-radius:inherit;display:block}
 #app-right .view-container>.header>.left.m-lcov-on{flex:none!important;overflow:hidden}
 @media (max-width:820px){#app-right .view-container>.header>.right{min-width:0;flex:1 1 0}#app-right .view-container>.header>.right .btns{flex-wrap:wrap;gap:6px;width:100%;box-sizing:border-box}#app-right .view-container>.header>.right .btns>.btn.icontext{flex:1 1 5.4rem;min-width:0;max-width:9rem;text-overflow:ellipsis;margin:0!important;padding:8px 4px!important;white-space:nowrap;justify-content:center;overflow:hidden;font-size:13px}#app-right .view-container>.header>.right .btns>.btn.icontext svg{flex:none}}
+
+/* 2026-10-20 hello intro (app cold start only) */
+#m-splash .m-sp-hello{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;transition:opacity .45s ease,transform .6s cubic-bezier(.4,0,.2,1),filter .45s}
+#m-splash .m-sp-hello img{width:min(80vw,460px);height:auto}
+#m-splash.hello .m-sp-in{opacity:0;transform:translateY(10px) scale(.96);animation:none;transition:opacity .5s ease .15s,transform .6s cubic-bezier(.2,.8,.2,1) .15s}
+#m-splash.hello.hello-out .m-sp-hello{opacity:0;transform:scale(1.08);filter:blur(6px)}
+#m-splash.hello.hello-out .m-sp-in{opacity:1;transform:none}
+/* 2026-10-20 Folia close animation (mirror of m-folia-in) */
+#m-folia.m-out{animation:m-folia-outk .28s cubic-bezier(.4,0,.8,.4) both!important;pointer-events:none}
+@keyframes m-folia-outk{from{opacity:1;transform:none}to{opacity:0;transform:translateY(6%)}}
+/* 2026-10-20 Any Listen loader: logo breath + eq, used at every loading spot */
+.m-ld{display:inline-flex;flex-direction:column;align-items:center;gap:.6rem;vertical-align:middle;pointer-events:none}
+.m-ld-logo{position:relative;display:block;width:2.75rem;height:2.75rem}
+.m-ld-logo::before{content:"";position:absolute;inset:-.5rem;border-radius:50%;background:rgba(91,110,225,.18);animation:m-sp-ring 1.8s ease-out infinite}
+.m-ld-logo img{position:relative;display:block;width:100%;height:100%;border-radius:.75rem;box-shadow:0 6px 18px rgba(60,80,180,.2);animation:m-sp-breathe 1.8s ease-in-out infinite}
+.m-ld-eq{display:flex;align-items:flex-end;gap:3px;height:14px}
+.m-ld-eq i{display:block;width:3px;height:100%;border-radius:2px;background:var(--color-primary,#5b6ee1);transform-origin:bottom;animation:m-sp-eq 1s ease-in-out infinite}
+.m-ld-eq i:nth-child(2){animation-delay:-.8s}.m-ld-eq i:nth-child(3){animation-delay:-.55s}.m-ld-eq i:nth-child(4){animation-delay:-.3s}.m-ld-eq i:nth-child(5){animation-delay:-.15s}
+.m-ldh{display:flex!important;flex-direction:column;align-items:center;justify-content:center;gap:.75rem;text-align:center}
+#m-folia-ld{position:fixed;inset:0;z-index:2147482000;display:flex;align-items:center;justify-content:center;background:rgba(14,16,26,.55);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);animation:m-folia-in .25s ease both}
+#m-folia-ld .m-ld-eq i{background:#9fb0ff}
+@media (prefers-reduced-motion:reduce){.m-ld *,.m-ld *::before{animation:none!important}}
+
+/* 2026-10-21 (user): top-right toolbar 最大化 + 退出登录 buttons retired on all devices (logout stays in the side menu) */
+.toolbar>.control.svelte-jb5pue{display:none!important}
+
+/* 2026-11-23 (user) play-mode popup pinned by click: mark the button while pinned */
+button.container.al-pinned{background:rgba(127,127,127,.16)!important;border-radius:50%}

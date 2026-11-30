@@ -44,7 +44,27 @@ const userCfg = (name) => {
 };
 const acctF = (user, p) => path.join(STATE, 'users', user, p + '.json');
 const getAcct = (user, p) => readJ(acctF(user, p), null);
-const setAcct = (user, p, o) => o ? writeJ(acctF(user, p), o) : fs.rmSync(acctF(user, p), { force: true });
+const EXP = new Map(); // `${owner}|${p}` -> time a play URL call found the login expired (2026-11-29); cleared by a new login or a good URL
+const setAcct = (user, p, o) => { EXP.delete(`${user}|${p}`); return o ? writeJ(acctF(user, p), o) : fs.rmSync(acctF(user, p), { force: true }); };
+// Avatars are fetched server-side and stored as a small data: URI, since the login page's CSP only allows
+// self/data images. Only the platforms' own avatar hosts, images only, at most 300 KB, 6 s.
+const AV_HOST = /(^|\.)(qlogo\.cn|qpic\.cn|y\.qq\.com|gtimg\.cn|music\.126\.net|kugou\.com|kgimg\.com)$/i;
+const AV_OK = /^data:image\/(jpeg|png|webp|gif);base64,[A-Za-z0-9+\/=]+$/;
+const fetchAvatar = (url, hops = 0) => new Promise((ok) => {
+  let u; try { u = new URL(String(url || '')); } catch (e) { return ok(''); }
+  if (!/^https?:$/.test(u.protocol) || !AV_HOST.test(u.hostname) || hops > 2) return ok('');
+  const r = (u.protocol === 'https:' ? require('https') : http).get(u, { timeout: 6000, headers: { 'User-Agent': 'Mozilla/5.0' } }, (res) => {
+    if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) { res.resume(); return fetchAvatar(new URL(res.headers.location, u).toString(), hops + 1).then(ok); }
+    const ct = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (res.statusCode !== 200 || !/^image\/(jpeg|png|webp|gif)$/.test(ct)) { res.resume(); return ok(''); }
+    const chunks = []; let n = 0;
+    res.on('data', (c) => { n += c.length; if (n > 300e3) { r.destroy(); return ok(''); } chunks.push(c); });
+    res.on('end', () => ok(n ? `data:${ct};base64,${Buffer.concat(chunks).toString('base64')}` : ''));
+    res.on('error', () => ok(''));
+  });
+  r.on('timeout', () => r.destroy()); r.on('error', () => ok(''));
+});
+
 
 // ---------- NetEase (in-process) ----------
 process.env.ENABLE_GENERAL_UNBLOCK = 'false';
@@ -65,13 +85,13 @@ const wy = {
       const cookie = cookieMapFromSetCookie(r.cookie);
       if (!cookie.MUSIC_U) return { state: 'error', message: '未取得登录凭据' };
       const info = await wy.profile(cookie);
-      setAcct(user, 'wy', { cookie, nick: info.nick, vip: info.vip, at: Date.now() });
+      setAcct(user, 'wy', { cookie, nick: info.nick, avatar: info.avatar || '', vip: info.vip, at: Date.now() });
       return { state: 'confirmed', nick: info.nick };
     }
     return { state: 'error', message: `code ${isNaN(code) ? '?' : code}` };
   },
   async profile(cookie) {
-    try { const r = await ncm.login_status({ cookie, timestamp: Date.now() }); const p = r.body?.data?.profile || r.body?.profile; const a = r.body?.data?.account || r.body?.account; return { nick: p?.nickname || '', vip: Number(a?.vipType || 0) > 0, ok: !!p }; } catch (e) { return { nick: '', ok: false }; }
+    try { const r = await ncm.login_status({ cookie, timestamp: Date.now() }); const p = r.body?.data?.profile || r.body?.profile; const a = r.body?.data?.account || r.body?.account; return { nick: p?.nickname || '', avatar: await fetchAvatar(p?.avatarUrl), vip: Number(a?.vipType || 0) > 0, ok: !!p }; } catch (e) { return { nick: '', ok: false }; }
   },
   LEVELS: { '128k': 'standard', '320k': 'exhigh', flac: 'lossless', flac24bit: 'hires' },
   async url(acct, info, q) {
@@ -80,6 +100,7 @@ const wy = {
     let lastErr = 'no url';
     for (const qq of order.slice(start)) {
       const r = await ncm.song_url_v1({ id: info.id, level: wy.LEVELS[qq], cookie: acct.cookie, randomCNIP: true, timestamp: Date.now() }).catch(e => e);
+      if (r?.body?.code === 301) throw new Error('wy login expired');
       const d = r?.body?.data?.[0];
       if (d?.url && !d.freeTrialInfo) return { url: d.url, quality: qq, br: d.br };
       if (d?.freeTrialInfo) lastErr = 'trial only (account not entitled)';
@@ -117,7 +138,8 @@ const kg = {
     if (st === 4 || b?.data?.token) {
       const cookies = { ...dev }; const nick = b?.data?.nickname || '';
       let vip = false; try { const v = await kgReq('user_vip_detail', {}, cookies); vip = Number(v?.data?.is_vip || 0) > 0; } catch (e) {}
-      setAcct(user, 'kg', { cookies, nick, vip, at: Date.now() }); delete kgDevices[user];
+      const avatar = await fetchAvatar(b?.data?.pic || b?.data?.img || '');
+      setAcct(user, 'kg', { cookies, nick, avatar, vip, at: Date.now() }); delete kgDevices[user];
       return { state: 'confirmed', nick };
     }
     return { state: 'error', message: String(b?.data?.message || b?.error_msg || b?.msg || 'unknown') };
@@ -146,11 +168,22 @@ process.env.PORT = String(QQ_PORT); process.env.AUTO_OPEN_EXPLORER = 'false'; pr
 process.env.QQ_AUTH_STATE_PATH = process.env.QQ_AUTH_STATE_PATH || path.join(STATE, 'qq-device.json');
 { const orig = http.Server.prototype.listen; let qqBound = false;
   http.Server.prototype.listen = function (...a) { if (!qqBound && Number(a[0]) === QQ_PORT) { qqBound = true; return orig.call(this, QQ_PORT, HOST, ...a.slice(1).filter(x => typeof x === 'function')); } return orig.apply(this, a); }; }
+// This server is overseas: qq-music-api's stream-CDN probes (sjy6, then the dispatch list, 5 s each)
+// always time out from here and add ~10 s to every QQ URL, past the player's 9 s limit. Skip the probe.
+// 2026-10-14: the old default host dl.stream.qqmusic.qq.com resolves to mainland-only IPs that this server
+// cannot reach, so the loader's verify of every account-source QQ link hung until its 9 s timeout (own and
+// admin-shared accounts alike). ws.stream.qqmusic.qq.com is reachable here and from CN, but it needs a
+// fromtag on the signed URL (403 without) -> see QQ_STREAM / txHost() below.
+const QQ_STREAM = 'http://ws.stream.qqmusic.qq.com/';
+try { require(path.join(__dirname, 'node_modules/@yakult-green-tea/qq-music-api/dist/src/services/auth/streamCdnSelector.js')).StreamCdnSelector.prototype.select = async () => QQ_STREAM; }
+catch (e) { console.warn('[accsrc] qq cdn-probe patch failed:', e.message); }
 require('@yakult-green-tea/qq-music-api');
 const qqGet = (p, token) => new Promise((ok, no) => {
   const r = http.get({ host: HOST, port: QQ_PORT, path: p, headers: token ? { 'X-QQ-Session': token } : {}, timeout: 15000 }, (res) => { let d = ''; res.on('data', c => d += c); res.on('end', () => { try { ok({ status: res.statusCode, body: JSON.parse(d) }); } catch (e) { ok({ status: res.statusCode, body: null }); } }); });
   r.on('timeout', () => r.destroy(new Error('timeout'))); r.on('error', no);
 });
+// force a reachable stream host + the fromtag that host requires (idempotent)
+const txHost = (raw) => { try { const u = new URL(raw); if (/(^|\.)stream\.qqmusic\.qq\.com$/i.test(u.hostname)) { const b = new URL(QQ_STREAM); u.protocol = b.protocol; u.host = b.host; if (!u.searchParams.has('fromtag')) u.searchParams.set('fromtag', '120093'); } return u.toString(); } catch (e) { return raw; } };
 const qqTok = (cookie) => { const m = /(?:^|;)\s*qqmusic_session=([^;]+)/.exec(cookie || ''); return m ? m[1] : ''; };
 const tx = {
   async qr() { const k = await qqGet('/login/qr/key?channel=qq'); const key = k.body?.data?.unikey; if (!key) throw new Error(`no key (${k.status})`); const c = await qqGet('/login/qr/create?key=' + encodeURIComponent(key)); return { key, img: c.body?.data?.qrimg }; },
@@ -160,13 +193,23 @@ const tx = {
     if (code === 802) return { state: 'scanned' };
     if (code === 803) {
       const token = qqTok(r.body?.cookie); if (!token) return { state: 'error', message: '未取得会话' };
-      const info = await tx.profile(token); setAcct(user, 'tx', { token, nick: info.nick, at: Date.now() });
+      const info = await tx.profile(token); setAcct(user, 'tx', { token, nick: info.nick, avatar: info.avatar || '', at: Date.now() });
       return { state: 'confirmed', nick: info.nick };
     }
     if (code === 800) return r.body?.failureReason && r.body.failureReason !== 'qr-timeout' ? { state: 'error', message: String(r.body.failureReason) } : { state: 'expired' };
     return { state: 'error', message: `code ${isNaN(code) ? r.status : code}` };
   },
-  async profile(token) { try { const r = await qqGet('/user/detail', token); const d = r.body?.data || {}; const nick = d.creator?.nick || d.nick || d.nickname || d.name || ''; const s = await qqGet('/login/status', token); return { nick, ok: !!(s.body?.data?.isLogin ?? s.body?.isLogin ?? s.body?.data?.loggedIn ?? (s.status === 200 && nick)) }; } catch (e) { return { nick: '', ok: false }; } },
+  // QQ puts the profile at data.profile.info (/login/status) or profile.info (/user/detail).
+  async profile(token) {
+    const pick = (b) => b?.data?.profile || b?.profile || null;
+    try {
+      let s = await qqGet('/login/status', token); let pr = pick(s.body);
+      if (s.status === 401) return { nick: '', avatar: '', ok: false, expired: true };
+      if (!pr?.info?.nick) { const d = await qqGet('/user/detail', token); if (d.status === 401) return { nick: '', avatar: '', ok: false, expired: true }; pr = pick(d.body) || pr; }
+      const nick = String(pr?.info?.nick || '').slice(0, 64);
+      return { nick, avatar: await fetchAvatar(pr?.info?.logo), ok: !!(nick || pr?.musicid) };
+    } catch (e) { return { nick: '', avatar: '', ok: false }; }
+  },
   Q: { '128k': '128', '320k': '320', flac: 'flac', flac24bit: 'flac' },
   async url(acct, info, q) {
     const order = ['flac', '320k', '128k']; const start = Math.max(0, order.indexOf(q === 'flac24bit' ? 'flac' : q));
@@ -175,13 +218,17 @@ const tx = {
       const r = await qqGet(`/getMusicPlay/${encodeURIComponent(info.songmid)}?quality=${tx.Q[qq]}${info.mediaMid ? '&mediaId=' + encodeURIComponent(info.mediaMid) : ''}`, acct.token);
       if (r.status === 401) throw new Error('qq login expired');
       const m = r.body?.data?.playUrl || {}; const e = m[info.songmid] || Object.values(m)[0];
-      if (e?.url && /^https?:/.test(e.url)) return { url: e.url, quality: qq };
+      if (e?.url && /^https?:/.test(e.url)) return { url: txHost(e.url), quality: qq };
       lastErr = `status ${r.status}`;
     }
     throw new Error(lastErr);
   },
 };
 const P = { wy, tx, kg };
+// The first QQ call per session after a restart takes ~12 s (session warm-up); do it at boot so the
+// player's first URL request is not the slow one.
+setTimeout(() => { try { for (const u of fs.readdirSync(path.join(STATE, 'users'))) { try { const a = JSON.parse(fs.readFileSync(path.join(STATE, 'users', u, 'tx.json'), 'utf8')); if (a && a.token) qqGet('/getMusicPlay/0039MnYb0qxYhV?quality=128', a.token).then(async () => { if (a.nick && a.avatar) return; const i = await tx.profile(a.token); const cur = getAcct(u, 'tx'); if (cur && cur.token === a.token && (i.nick || i.avatar)) setAcct(u, 'tx', { ...cur, nick: i.nick || cur.nick, avatar: i.avatar || cur.avatar || '' }); }).catch(() => {}); } catch (e) {} } } catch (e) {} }, 3000).unref();
+
 const PNAME = { wy: '网易云音乐', tx: 'QQ音乐', kg: '酷狗音乐' };
 
 // ---------- identity via the gateway (CF Access JWT verified there) ----------
@@ -213,9 +260,12 @@ async function playUrl(user, p, info, q) {
   const ck = `${r.owner}|${p}|${info.songmid || info.id || info.hash}|${q}`; const c = urlCache.get(ck);
   if (c && c.exp > Date.now()) return c.v;
   let v;
+  try {
   if (p === 'wy') v = await wy.url(r.acct, { id: info.songmid }, q);
   else if (p === 'tx') v = await tx.url(r.acct, { songmid: info.songmid, mediaMid: info.mediaMid }, q);
   else v = await kg.url(r.owner, r.acct, { hash: info.hash, albumId: info.albumId }, q);
+  } catch (e) { if (/expired/i.test(String(e && e.message))) { if (!EXP.has(`${r.owner}|${p}`)) console.log('[accsrc] login expired', r.owner, p); EXP.set(`${r.owner}|${p}`, Date.now()); e.code = 401; } throw e; }
+  EXP.delete(`${r.owner}|${p}`);
   urlCache.set(ck, { v, exp: Date.now() + 10 * 60e3 }); if (urlCache.size > 500) urlCache.delete(urlCache.keys().next().value);
   return v;
 }
@@ -242,9 +292,30 @@ const QR_IMG = /^data:image\/png;base64,[A-Za-z0-9+/=]+$/;
 
 async function stateFor(me) {
   const uc = userCfg(me.name); const out = { user: me.display, admin: me.admin, enabled: uc.enabled, shareFromAdmin: !!uc.shareFromAdmin, platforms: {} };
-  for (const p of Object.keys(P)) { const a = getAcct(me.name, p); const sh = !a && me.name !== ADMIN && uc.shareFromAdmin && getAcct(ADMIN, p); out.platforms[p] = { name: PNAME[p], loggedIn: !!a, nick: a?.nick || '', vip: !!a?.vip, since: a?.at || 0, sharedFromAdmin: !!sh }; }
+  for (const p of Object.keys(P)) { const a = getAcct(me.name, p); const sh = !a && me.name !== ADMIN && uc.shareFromAdmin && getAcct(ADMIN, p); out.platforms[p] = { name: PNAME[p], loggedIn: !!a, nick: a?.nick || '', avatar: AV_OK.test(a?.avatar || '') ? a.avatar : '', vip: !!a?.vip, since: a?.at || 0, sharedFromAdmin: !!sh, expired: !!(a ? EXP.has(`${me.name}|${p}`) : sh ? EXP.has(`${ADMIN}|${p}`) : false) }; }
   if (me.admin) out.users = allUsers().filter(u => !u.admin).map(u => ({ name: u.name, display: u.display, share: !!(Object.hasOwn(cfg.users, u.name) && cfg.users[u.name].shareFromAdmin) }));
   return out;
+}
+
+// ---------- chorus ranges (2026-11-30, Folia v0.8 port: progress-bar chorus tick) ----------
+// Only platforms whose API gives the chorus span: NetEase /song/chorus, KuGou audio_climax. QQ / KuWo / MiGu give none.
+const chorusCache = new Map(); let chorusBurst = { t: 0, n: 0 };
+async function chorusFor(sp) {
+  const s = sp.get('s'); const id = String(sp.get('id') || '');
+  let key;
+  if (s === 'wy' && /^\d{1,15}$/.test(id)) key = 'wy:' + id;
+  else if (s === 'kg' && /^[0-9a-fA-F]{32}$/.test(id)) key = 'kg:' + id.toUpperCase();
+  else return { ranges: [], supported: false };
+  const now = Date.now(); const c = chorusCache.get(key); if (c && c.exp > now) return { ranges: c.r, supported: true };
+  if (now - chorusBurst.t > 60e3) chorusBurst = { t: now, n: 0 }; if (++chorusBurst.n > 120) return { ranges: [], supported: true, busy: true };
+  let r = [], ok = false;
+  try {
+    if (s === 'wy') { await ncmReady; const b = (await ncm.song_chorus({ id, timestamp: now }).catch(e => e))?.body; if (Number(b?.code) === 200) { ok = true; r = (b.chorus || b.data || []).map(x => [Number(x.startTime) / 1000, Number(x.endTime) / 1000]); } }
+    else { const b = (await kgApi.song_climax({ hash: key.slice(3) }).catch(e => e))?.body; if (Number(b?.status) === 1) { ok = true; r = (b.data || []).map(x => [Number(x.start_time) / 1000, Number(x.end_time) / 1000]); } }
+  } catch (e) {}
+  r = r.filter(([a, b]) => Number.isFinite(a) && Number.isFinite(b) && b > a && a >= 0).sort((x, y) => x[0] - y[0]).slice(0, 8);
+  chorusCache.set(key, { r, exp: now + (ok ? 7 * 86400e3 : 600e3) }); if (chorusCache.size > 5000) chorusCache.delete(chorusCache.keys().next().value);
+  return { ranges: r, supported: true };
 }
 
 // raw-URL routing: anything with a backslash (literal or %5c), encoded slash, dot segment or double slash is refused
@@ -285,6 +356,7 @@ const server = http.createServer(async (req, res) => {
     const route = api[1];
     if (req.method !== 'GET' && req.headers['x-al'] !== '1') return J(res, 403, { error: 'csrf' });
     if (route === 'state') return J(res, 200, await stateFor(me));
+    if (route === 'chorus' && req.method === 'GET') return J(res, 200, await chorusFor(u.searchParams));
     const rb = async () => { const b = await body(req); if (b === TOO_BIG) { const e = new Error('too big'); e.code = 413; throw e; } return b; };
     if (route === 'enable' && req.method === 'POST') { const b = await rb(); userCfg(me.name).enabled = !!b.enabled; saveCfg(); return J(res, 200, await stateFor(me)); }
     if (route === 'share' && req.method === 'POST') { if (!me.admin) return J(res, 403, { error: '仅管理员' }); const b = await rb(); if (!allUsers().some(x => x.name === b.user && !x.admin)) return J(res, 400, { error: 'bad user' }); userCfg(b.user).shareFromAdmin = !!b.share; saveCfg(); return J(res, 200, await stateFor(me)); }
@@ -298,8 +370,8 @@ const server = http.createServer(async (req, res) => {
     if (act === 'logout' && req.method === 'POST') { const a = getAcct(me.name, p); if (p === 'tx' && a?.token) await qqGet('/logout', a.token).catch(() => {}); setAcct(me.name, p, null); for (const k of urlCache.keys()) if (k.startsWith(me.name + '|' + p + '|')) urlCache.delete(k); return J(res, 200, await stateFor(me)); }
     if (act === 'refresh' && req.method === 'POST') {
       const a = getAcct(me.name, p); if (!a) return J(res, 200, { ok: false, error: '未登录' });
-      let info; if (p === 'wy') info = await wy.profile(a.cookie); else if (p === 'tx') info = await tx.profile(a.token); else { const c = { ...a.cookies }; const b = await kgReq('user_detail', {}, c).catch(() => null); info = { nick: b?.data?.nickname || a.nick, ok: !!b?.data?.nickname }; }
-      if (info.nick) setAcct(me.name, p, { ...a, nick: info.nick });
+      let info; if (p === 'wy') info = await wy.profile(a.cookie); else if (p === 'tx') info = await tx.profile(a.token); else { const c = { ...a.cookies }; const b = await kgReq('user_detail', {}, c).catch(() => null); info = { nick: b?.data?.nickname || a.nick, avatar: await fetchAvatar(b?.data?.pic || b?.data?.img || ''), ok: !!b?.data?.nickname }; }
+      if (info.nick || info.avatar) setAcct(me.name, p, { ...a, nick: info.nick || a.nick, avatar: info.avatar || a.avatar || '' });
       return J(res, 200, { ok: !!info.ok, nick: info.nick || a.nick });
     }
     return J(res, 405, { error: 'method' });

@@ -22,6 +22,8 @@ export interface AlSnapshot {
   playMode: string;
   /** in AL's 我喜欢 list (null when the bundle hook is missing) */
   loved: boolean | null;
+  /** 2026-11-30 副歌标记: chorus start in audio seconds when the song's platform gives one (NetEase / KuGou), else null; added by mobile.js */
+  chorus?: number | null;
 }
 export interface AlApi {
   snapshot(): AlSnapshot;
@@ -47,5 +49,7 @@ export interface AlApi {
   /** itemId of the playing queue item */
   currentItem(): string | null;
   playItem(itemId: string): void;
+  /** AL's WebAudio analyser tapped on the playing element (null when unavailable) */
+  analyser?(): AnalyserNode | null;
 }
 export interface AlQueueItem { id: string; name: string; singer: string; later: boolean; pic: string | null }
